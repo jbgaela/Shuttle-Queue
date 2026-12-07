@@ -137,7 +137,7 @@ import {
   type QueueSortKey,
 } from "@/lib/queue-sorting";
 
-const PAGE_SIZE = 15;
+const QUEUE_PAGE_SIZE = 10;
 const MAX_PLAYER_ADD_BATCH = 100;
 const QUEUE_TABLE_GRID_COLUMNS =
   "md:grid-cols-[minmax(140px,1.4fr)_70px_76px_56px_68px_84px_152px]";
@@ -7357,6 +7357,8 @@ function QueueViewContent({ sessionId }: { sessionId: string }) {
   const [filter, setFilter] = useState<QueueFilter>("WAITING");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const pageLabelRef = useRef<HTMLParagraphElement>(null);
+  const pendingPagerFocusPage = useRef<number | null>(null);
   const [sort, setSort] = useState<QueueSort>(DEFAULT_QUEUE_SORT);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [removeCandidate, setRemoveCandidate] = useState<SessionPlayer | null>(null);
@@ -7392,8 +7394,12 @@ function QueueViewContent({ sessionId }: { sessionId: string }) {
       queue?.minimumRestMinutes ?? 0,
     );
   }, [allPlayers, filter, queue?.minimumRestMinutes, queue?.serverTime, search, sort]);
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const visible = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / QUEUE_PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const visible = filtered.slice(
+    (currentPage - 1) * QUEUE_PAGE_SIZE,
+    currentPage * QUEUE_PAGE_SIZE,
+  );
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["queue", sessionId] });
     queryClient.invalidateQueries({ queryKey: ["courts", sessionId] });
@@ -7523,6 +7529,11 @@ function QueueViewContent({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     setPage((current) => Math.min(current, pageCount));
   }, [pageCount]);
+  useEffect(() => {
+    if (pendingPagerFocusPage.current !== currentPage) return;
+    pageLabelRef.current?.focus();
+    pendingPagerFocusPage.current = null;
+  }, [currentPage]);
   /* eslint-enable react-hooks/set-state-in-effect */
   if (queuePending || courtsPending || workspacePending)
     return <LoadingState label="Loading queue" />;
@@ -7731,28 +7742,43 @@ function QueueViewContent({ sessionId }: { sessionId: string }) {
                 {LONG_WAIT_MINUTES} minutes; very long wait starts at {VERY_LONG_WAIT_MINUTES}.
               </p>
               <div className="flex items-center justify-between">
-                <p className="text-xs text-[var(--muted)]">
-                  Page {Math.min(page, pageCount)} of {pageCount} · 15 per page
+                <p ref={pageLabelRef} tabIndex={-1} className="text-xs text-[var(--muted)]">
+                  Page {currentPage} of {pageCount} · {QUEUE_PAGE_SIZE} per page
                 </p>
                 <div className="flex gap-2">
-                  <Button
-                    variant="quiet"
-                    className="px-3"
-                    aria-label="Previous page"
-                    disabled={page <= 1}
-                    onClick={() => setPage((current) => Math.max(1, current - 1))}
-                  >
-                    <ArrowLeft size={15} />
-                  </Button>
-                  <Button
-                    variant="quiet"
-                    className="px-3"
-                    aria-label="Next page"
-                    disabled={page >= pageCount}
-                    onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
-                  >
-                    <ArrowRight size={15} />
-                  </Button>
+                  {currentPage > 1 && (
+                    <Button
+                      variant="quiet"
+                      className="px-3"
+                      aria-label="Previous page"
+                      onClick={(event) => {
+                        const nextPage = currentPage - 1;
+                        if (nextPage === 1 && document.activeElement === event.currentTarget)
+                          pendingPagerFocusPage.current = nextPage;
+                        setPage(nextPage);
+                      }}
+                    >
+                      <ArrowLeft size={15} />
+                    </Button>
+                  )}
+                  {currentPage < pageCount && (
+                    <Button
+                      variant="quiet"
+                      className="px-3"
+                      aria-label="Next page"
+                      onClick={(event) => {
+                        const nextPage = currentPage + 1;
+                        if (
+                          nextPage === pageCount &&
+                          document.activeElement === event.currentTarget
+                        )
+                          pendingPagerFocusPage.current = nextPage;
+                        setPage(nextPage);
+                      }}
+                    >
+                      <ArrowRight size={15} />
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>

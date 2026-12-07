@@ -1,17 +1,20 @@
 import type { Route } from "@playwright/test";
 
-export function guidedSnapshot() {
+export function guidedSnapshot(playerCount = 4) {
   const startedAt = "2026-01-01T00:00:00.000Z";
   const skills = ["NEWBIE", "BEGINNER", "INTERMEDIATE", "INTERMEDIATE"] as const;
   const weights = { NEWBIE: 1, BEGINNER: 2, INTERMEDIATE: 4 } as const;
-  const players = skills.map((skillLevel, index) => ({
-    id: `guided-player-${index + 1}`,
-    displayName: `Guided Player ${index + 1}`,
-    gender: index % 2 === 0 ? "MALE" : "FEMALE",
-    skillLevel,
-    skillWeight: weights[skillLevel],
-    status: "ACTIVE",
-  }));
+  const players = Array.from({ length: playerCount }, (_, index) => {
+    const skillLevel = skills[index % skills.length]!;
+    return {
+      id: `guided-player-${index + 1}`,
+      displayName: `Guided Player ${index + 1}`,
+      gender: index % 2 === 0 ? "MALE" : "FEMALE",
+      skillLevel,
+      skillWeight: weights[skillLevel],
+      status: "ACTIVE",
+    };
+  });
   const queuePlayers = players.map((player, index) => ({
     id: `guided-queue-${index + 1}`,
     playerId: player.id,
@@ -60,6 +63,7 @@ export function guidedSnapshot() {
       startedAt,
       endedAt: null,
       lateArrivalCutoffAt: null,
+      scoringTarget: 21,
       matchmakingAlgorithm: "v13-undefeated-ordered-gap-fallback",
       matchmakingRevision: 1,
       version: 1,
@@ -86,7 +90,7 @@ export function guidedSnapshot() {
   };
 }
 
-export async function mockGuidedApi(route: Route) {
+export async function mockGuidedApi(route: Route, playerCount = 4) {
   const headers = {
     "access-control-allow-origin": "http://127.0.0.1:3100",
     "access-control-allow-credentials": "true",
@@ -112,7 +116,7 @@ export async function mockGuidedApi(route: Route) {
   }
   if (path === "/sync/snapshot") {
     await route.fulfill({
-      json: { data: { snapshot: guidedSnapshot(), cloudRevision: 1 } },
+      json: { data: { snapshot: guidedSnapshot(playerCount), cloudRevision: 1 } },
       headers,
     });
     return;
