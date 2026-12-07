@@ -857,18 +857,20 @@ function OfflineBootstrap({
       });
       if (cancelled || timedOut || accountChanged.current) return;
       let syncState: "synced" | "pending" = "pending";
-      if (navigator.onLine) {
-        try {
-          const result = await syncAccount(user.id, "background", {
-            signal: controller.signal,
-          });
-          syncState = result.state === "pending" ? "pending" : "synced";
-        } catch (reason) {
-          if (isAuthRequired(reason)) onSessionRequired();
-          if (!(await hasSnapshot(user.id))) throw reason;
+      if (!(await hasSnapshot(user.id))) {
+        if (navigator.onLine) {
+          try {
+            const result = await syncAccount(user.id, "background", {
+              signal: controller.signal,
+            });
+            syncState = result.state === "pending" ? "pending" : "synced";
+          } catch (reason) {
+            if (isAuthRequired(reason)) onSessionRequired();
+            if (!(await hasSnapshot(user.id))) throw reason;
+          }
+        } else {
+          await syncAccount(user.id);
         }
-      } else {
-        await syncAccount(user.id);
       }
       if (!(await hasSnapshot(user.id)))
         throw new Error(
@@ -907,11 +909,53 @@ function OfflineBootstrap({
     };
   }, [user.id, user.username, user.role, queryClient, onSessionRequired, retryToken]);
   useEffect(() => {
+    let cancelled = false;
+    let restoring = false;
     const onPageShow = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
-      setReady(false);
-      setRetryToken((current) => current + 1);
+      if (!event.persisted || restoring) return;
+      restoring = true;
+      void (async () => {
+        try {
+          const preferredAccountId = window.localStorage.getItem("shuttle-queue-current-account");
+          if (
+            accountChanged.current ||
+            (preferredAccountId && preferredAccountId !== user.id) ||
+            (await currentAccountId()) !== user.id ||
+            !(await hasSnapshot(user.id))
+          ) {
+            if (!cancelled && !accountChanged.current) {
+              setReady(false);
+              setRetryToken((current) => current + 1);
+            }
+            return;
+          }
+          await verifyAccountData(user.id);
+        } catch {
+          if (!cancelled) {
+            setReady(false);
+            setRetryToken((current) => current + 1);
+          }
+          return;
+        }
+        if (cancelled) return;
+        try {
+          const buildId = process.env.NEXT_PUBLIC_OFFLINE_BUILD_ID ?? "";
+          const ui = await prepareOfflineUi(buildId, () => undefined);
+          if (!cancelled) setUpdatePending(ui.updatePending);
+        } catch {
+          if (!cancelled) setUpdatePending(true);
+        }
+      })().finally(() => {
+        restoring = false;
+      });
     };
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [user.id]);
+  useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (
         event.key !== "shuttle-queue-current-account" ||
@@ -931,17 +975,16 @@ function OfflineBootstrap({
       const granted = (event as CustomEvent<boolean>).detail;
       setProgress((current) => ({ ...current, persistentStorage: granted }));
     };
-    window.addEventListener("pageshow", onPageShow);
     window.addEventListener("storage", onStorage);
     window.addEventListener("shuttle-queue-storage-persistence", onPersistence);
     return () => {
-      window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("shuttle-queue-storage-persistence", onPersistence);
     };
   }, [user.id]);
   useEffect(() => {
     if (!ready) return;
+    let disposed = false;
     let syncing = false;
     let syncAgain = false;
     let retryPaused = false;
@@ -953,6 +996,7 @@ function OfflineBootstrap({
       retryTimer = undefined;
     };
     function scheduleRetry() {
+      if (disposed) return;
       clearRetry();
       const delay = retryDelays[Math.min(retryAttempt, retryDelays.length - 1)];
       retryAttempt += 1;
@@ -969,13 +1013,17 @@ function OfflineBootstrap({
       let succeeded = false;
       void syncAccount(user.id, "background")
         .then(async (result) => {
+          if (disposed) return;
           succeeded = result.state !== "pending";
+          setCloudPending(result.state === "pending");
           if (succeeded) {
             retryAttempt = 0;
             if (result.state !== "clean") await queryClient.invalidateQueries();
           }
         })
         .catch(async (reason) => {
+          if (disposed) return;
+          setCloudPending(true);
           if (isAuthRequired(reason)) {
             retryPaused = true;
             onSessionRequired();
@@ -990,6 +1038,7 @@ function OfflineBootstrap({
         })
         .finally(() => {
           syncing = false;
+          if (disposed) return;
           const shouldSyncAgain = syncAgain && succeeded && !retryPaused;
           syncAgain = false;
           if (shouldSyncAgain) attempt();
@@ -1003,6 +1052,7 @@ function OfflineBootstrap({
       const detail = (event as CustomEvent<{ accountId: string }>).detail;
       if (detail?.accountId !== user.id) return;
       void getMeta(user.id).then((meta) => {
+        if (disposed) return;
         retryPaused = false;
         retryAttempt = 0;
         if (meta?.dirty) attempt();
@@ -1014,12 +1064,16 @@ function OfflineBootstrap({
     window.addEventListener("online", attempt);
     window.addEventListener("shuttle-queue-local-mutation", onLocalMutation);
     window.addEventListener("shuttle-queue-sync-review-resolved", onSyncReviewResolved);
+    window.addEventListener("pageshow", onVisible);
     document.addEventListener("visibilitychange", onVisible);
     const timer = window.setInterval(attempt, 60_000);
+    attempt();
     return () => {
+      disposed = true;
       window.removeEventListener("online", attempt);
       window.removeEventListener("shuttle-queue-local-mutation", onLocalMutation);
       window.removeEventListener("shuttle-queue-sync-review-resolved", onSyncReviewResolved);
+      window.removeEventListener("pageshow", onVisible);
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
       clearRetry();
@@ -12094,7 +12148,7 @@ export default function HomePage() {
     };
   }, [authPhase, authUser, me.isError, me.error]);
   const offlineUser = isOfflineFallbackError(me.error) ? retainedUser : null;
-  const verifiedUser = me.isError ? null : me.data?.user;
+  const verifiedUser = me.data?.user;
   const user = authPhase === "signedOut" ? null : (authUser ?? verifiedUser ?? offlineUser);
   const handleSessionRequired = useCallback(() => setSessionRequired(true), []);
   const handleReauthenticated = useCallback(
