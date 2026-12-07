@@ -8,6 +8,7 @@ export type ApiEnvelope<T> = { data: T; requestId?: string; meta?: unknown };
 const baseUrl = "/api/v2";
 const REQUEST_TIMEOUT_MS = 15_000;
 const SYNC_REQUEST_TIMEOUT_MS = 60_000;
+const RANKING_TRACKING_PAGE_SIZE = 10;
 let csrfTokenCache: string | null = null;
 let csrfRefreshPromise: Promise<string | null> | null = null;
 let publicSharingActive =
@@ -851,12 +852,12 @@ export const api = {
     ).then((value) => validatedTracking(rankingVisitAccessSchema, value)),
   rankingTrackingLinks: (cursor?: string, accountId?: string) =>
     requestOnline<RankingTrackingLinks>(
-      `${accountId ? `/admin/accounts/${encodeURIComponent(accountId)}/public-ranking-links` : "/workspace/public-rankings/tracking-links"}?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+      `${accountId ? `/admin/accounts/${encodeURIComponent(accountId)}/public-ranking-links` : "/workspace/public-rankings/tracking-links"}?limit=${RANKING_TRACKING_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
       { cache: "no-store" },
     ).then((value) => validatedTracking(rankingTrackingLinksSchema, value)),
   rankingTrackingVisits: (linkId: string, cursor?: string, status?: RankingLocationStatus) =>
     requestOnline<RankingTrackingVisits>(
-      `/workspace/public-rankings/tracking-links/${encodeURIComponent(linkId)}/visits?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}${status ? `&status=${status}` : ""}`,
+      `/workspace/public-rankings/tracking-links/${encodeURIComponent(linkId)}/visits?limit=${RANKING_TRACKING_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}${status ? `&status=${status}` : ""}`,
       { cache: "no-store" },
     ).then((value) => validatedTracking(rankingTrackingVisitsSchema, value)),
   fees: (_workspaceId: string) => request<FeeSummary>("/fees"),
