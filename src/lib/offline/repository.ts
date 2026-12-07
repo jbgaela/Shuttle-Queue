@@ -468,6 +468,7 @@ const workspaceView = (snapshot: CloudSnapshotV2): WorkspaceSummary => ({
   sessionDate: snapshot.workspace.startedAt,
   startedAt: snapshot.workspace.startedAt,
   endedAt: snapshot.workspace.endedAt ?? null,
+  endReason: snapshot.workspace.endReason ?? null,
   status: snapshot.workspace.endedAt ? "ENDED" : "ACTIVE",
   lateArrivalCutoffAt: snapshot.workspace.lateArrivalCutoffAt ?? null,
   version: snapshot.workspace.version,

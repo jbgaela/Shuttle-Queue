@@ -977,7 +977,7 @@ function OfflineBootstrap({
           succeeded = result.state !== "pending";
           if (succeeded) {
             retryAttempt = 0;
-            await queryClient.invalidateQueries();
+            if (result.state !== "clean") await queryClient.invalidateQueries();
           }
         })
         .catch(async (reason) => {
@@ -11531,6 +11531,11 @@ function RankingsView({ sessionId, session }: { sessionId: string; session?: Ses
         <div>
           <p className="text-sm text-[var(--muted)]">Current queue rankings</p>
           <h2 className="display text-4xl">LineDrive Afternoon Queue</h2>
+          {sessionForSharing?.endReason === "IDLE" && (
+            <p className="mt-2 text-sm text-[var(--muted)]">
+              This session ended automatically after two hours without queue activity.
+            </p>
+          )}
         </div>
         <Button
           variant="quiet"

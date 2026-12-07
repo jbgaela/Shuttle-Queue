@@ -6,6 +6,42 @@ import type { SyncChoices, SyncConflict } from "@/lib/offline/domain-compat";
 import { resolveSyncConflicts } from "@/lib/offline/repository";
 import { Button, Input, Select } from "./ui";
 
+function recoverySummary(value: unknown) {
+  if (!value || typeof value !== "object") return null;
+  const match = value as {
+    id?: string;
+    participants?: Array<{
+      displayName?: string;
+      queuePlayerId?: string;
+      team?: string;
+      teamSlot?: number;
+    }>;
+    scoreRevisions?: Array<{
+      id?: string;
+      games?: Array<{ teamAScore?: number; teamBScore?: number }>;
+    }>;
+    currentRevisionId?: string | null;
+  };
+  if (!Array.isArray(match.participants)) return null;
+  const revision =
+    match.scoreRevisions?.find((item) => item.id === match.currentRevisionId) ??
+    match.scoreRevisions?.[match.scoreRevisions.length - 1];
+  const playerName = (player: { displayName?: string; queuePlayerId?: string }) =>
+    player.displayName ?? player.queuePlayerId ?? "Unknown player";
+  return {
+    matchId: match.id ?? "Match",
+    teamA: match.participants
+      .filter((player) => player.team === "A")
+      .sort((left, right) => (left.teamSlot ?? 0) - (right.teamSlot ?? 0))
+      .map(playerName),
+    teamB: match.participants
+      .filter((player) => player.team === "B")
+      .sort((left, right) => (left.teamSlot ?? 0) - (right.teamSlot ?? 0))
+      .map(playerName),
+    games: revision?.games?.map((game) => `${game.teamAScore}–${game.teamBScore}`).join(", "),
+  };
+}
+
 export function SyncConflictReview({
   accountId,
   conflicts,
@@ -74,6 +110,30 @@ export function SyncConflictReview({
               </pre>
             </details>
           </div>
+          {item.scoreRecovery && (
+            <div className="rounded-lg border border-[#d6e8df] bg-white p-3 text-sm">
+              <p className="font-semibold">Offline match score</p>
+              {recoverySummary(item.local) && (
+                <>
+                  <p className="mt-1 font-mono text-xs">{recoverySummary(item.local)!.matchId}</p>
+                  <div className="mt-2 grid grid-cols-2 gap-3">
+                    <p>
+                      <span className="font-semibold">Team A:</span>{" "}
+                      {recoverySummary(item.local)!.teamA.join(" & ") || "—"}
+                    </p>
+                    <p>
+                      <span className="font-semibold">Team B:</span>{" "}
+                      {recoverySummary(item.local)!.teamB.join(" & ") || "—"}
+                    </p>
+                  </div>
+                  <p className="mt-1 font-mono">
+                    {recoverySummary(item.local)!.games ?? "No complete game scores saved"}
+                  </p>
+                </>
+              )}
+              <p className="mt-2 text-[var(--muted)]">{item.scoreRecovery.reason}</p>
+            </div>
+          )}
           <label className="block text-sm">
             Resolution {index + 1}
             <Select
@@ -81,7 +141,9 @@ export function SyncConflictReview({
               onChange={(event) =>
                 setChoices({
                   ...choices,
-                  [item.key]: { choice: event.target.value as "local" | "cloud" | "rename" },
+                  [item.key]: {
+                    choice: event.target.value as "local" | "cloud" | "rename" | "recover-score",
+                  },
                 })
               }
             >
@@ -104,7 +166,13 @@ export function SyncConflictReview({
                 </>
               ) : (
                 <>
-                  <option value="local">Keep this device’s change</option>
+                  {item.scoreRecovery ? (
+                    item.scoreRecovery.available && (
+                      <option value="recover-score">Recover score into final rankings</option>
+                    )
+                  ) : (
+                    <option value="local">Keep this device’s change</option>
+                  )}
                   <option value="cloud">Keep the cloud change</option>
                 </>
               )}

@@ -973,6 +973,7 @@ export type WorkspaceSummary = {
   startedAt: string;
   status: string;
   endedAt?: string | null;
+  endReason?: "IDLE" | "MANUAL" | null;
   lateArrivalCutoffAt?: string | null;
   reclassifiedPlayerCount?: number;
   version: number;
