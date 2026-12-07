@@ -59,11 +59,13 @@ const visit = z.object({
 export const rankingTrackingLinksSchema = z.object({
   items: z.array(link).max(100),
   nextCursor: z.string().nullable(),
+  totalCount: z.number().int().nonnegative().optional(),
 });
 export const rankingTrackingVisitsSchema = z.object({
   link,
   items: z.array(visit).max(100),
   nextCursor: z.string().nullable(),
+  totalCount: z.number().int().nonnegative().optional(),
 });
 
 export function validatedTracking<T>(schema: z.ZodType<T>, value: unknown): T {

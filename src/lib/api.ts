@@ -8,7 +8,7 @@ export type ApiEnvelope<T> = { data: T; requestId?: string; meta?: unknown };
 const baseUrl = "/api/v2";
 const REQUEST_TIMEOUT_MS = 15_000;
 const SYNC_REQUEST_TIMEOUT_MS = 60_000;
-const RANKING_TRACKING_PAGE_SIZE = 10;
+export const RANKING_TRACKING_PAGE_SIZE = 10;
 let csrfTokenCache: string | null = null;
 let csrfRefreshPromise: Promise<string | null> | null = null;
 let publicSharingActive =
@@ -1501,9 +1501,14 @@ export type RankingTrackingVisit = {
   longitude: number | null;
   accuracy: number | null;
 };
-export type RankingTrackingLinks = { items: RankingTrackingLink[]; nextCursor: string | null };
+export type RankingTrackingLinks = {
+  items: RankingTrackingLink[];
+  nextCursor: string | null;
+  totalCount?: number;
+};
 export type RankingTrackingVisits = {
   link: RankingTrackingLink;
   items: RankingTrackingVisit[];
   nextCursor: string | null;
+  totalCount?: number;
 };

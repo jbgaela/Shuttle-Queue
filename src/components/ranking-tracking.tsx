@@ -7,6 +7,7 @@ import { ArrowLeft, Eye, RefreshCw } from "lucide-react";
 import {
   api,
   onAuthRequired,
+  RANKING_TRACKING_PAGE_SIZE,
   type RankingLocationStatus,
   type RankingTrackingLink,
 } from "@/lib/api";
@@ -74,33 +75,67 @@ function TrackingPagination({
   cursors,
   setCursors,
   nextCursor,
+  itemCount,
+  totalCount,
 }: {
   cursors: string[];
   setCursors: (value: string[]) => void;
   nextCursor: string | null;
+  itemCount: number;
+  totalCount: number | undefined;
 }) {
+  const currentPage = cursors.length + 1;
+  const firstResult = itemCount ? cursors.length * RANKING_TRACKING_PAGE_SIZE + 1 : 0;
+  const lastResult = itemCount ? firstResult + itemCount - 1 : 0;
+  const remainingResults =
+    totalCount === undefined ? undefined : Math.max(totalCount - lastResult, 0);
+  const remainingPages =
+    remainingResults === undefined
+      ? undefined
+      : Math.ceil(remainingResults / RANKING_TRACKING_PAGE_SIZE);
+
   return (
     <nav
       aria-label="Tracking pagination"
-      className="flex items-center justify-between gap-3 border-t border-[var(--line)] p-4"
+      className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-t border-[var(--line)] p-4"
     >
       <Button
         variant="quiet"
         disabled={!cursors.length}
         onClick={() => setCursors(cursors.slice(0, -1))}
+        className="justify-self-start"
       >
         Previous
       </Button>
-      <span className="text-sm">Page {cursors.length + 1}</span>
-      <Button
-        variant="quiet"
-        disabled={!nextCursor}
-        onClick={() => {
-          if (nextCursor) setCursors([...cursors, nextCursor]);
-        }}
-      >
-        Next
-      </Button>
+      <div aria-live="polite" className="text-center text-xs text-[var(--muted)]">
+        <p className="font-semibold text-[var(--ink)]">Page {currentPage}</p>
+        <p>
+          {totalCount === undefined
+            ? itemCount
+              ? `Showing ${firstResult}–${lastResult} results`
+              : "No results on this page"
+            : itemCount
+              ? `Showing ${firstResult}–${lastResult} of ${totalCount} results`
+              : `No results, ${totalCount} total`}
+        </p>
+        {remainingResults !== undefined && remainingPages !== undefined && (
+          <p>
+            {remainingResults} {remainingResults === 1 ? "result" : "results"} and {remainingPages}{" "}
+            {remainingPages === 1 ? "page" : "pages"} remaining
+          </p>
+        )}
+      </div>
+      {nextCursor ? (
+        <Button
+          variant="quiet"
+          className="justify-self-end"
+          onClick={() => setCursors([...cursors, nextCursor])}
+        >
+          Next
+        </Button>
+      ) : (
+        <span aria-hidden="true" />
+      )}
     </nav>
   );
 }
@@ -243,6 +278,8 @@ export function RankingTrackingLinks({
             cursors={cursors}
             setCursors={setCursors}
             nextCursor={query.data.nextCursor}
+            itemCount={query.data.items.length}
+            totalCount={query.data.totalCount}
           />
         </>
       )}
@@ -404,6 +441,8 @@ export function RankingTrackingTable({
               cursors={cursors}
               setCursors={setCursors}
               nextCursor={query.data.nextCursor}
+              itemCount={query.data.items.length}
+              totalCount={query.data.totalCount}
             />
           </>
         )}
