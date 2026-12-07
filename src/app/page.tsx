@@ -68,8 +68,8 @@ import {
   type Player,
   type PlayerDeletionPreview,
   type PlayerHistoryResponse,
+  type PublicRankingCurrentResponse,
   type PublicRankingPublication,
-  type PublicRankingPublicationResponse,
   type QueuePlayer,
   type QueueState,
   type Ranking,
@@ -109,11 +109,6 @@ import { PaymentPlayerCombobox } from "@/components/payment-player-combobox";
 import { hasPlayerNameConflict } from "@/lib/player-names";
 import { saveRankingsToDevice } from "@/lib/rankings-image";
 import { partitionRankingRows } from "@/lib/ranking-presentation";
-import {
-  publishedPublicRankingState,
-  revokedPublicRankingState,
-  visiblePublicRankingPublication,
-} from "@/lib/public-rankings";
 import {
   evaluateGuidedAvailability,
   lowSkillLoneFemaleAdvisory,
@@ -1037,8 +1032,8 @@ function OfflineBootstrap({
     const refreshPublicSharingState = async () => {
       if (!navigator.onLine) return;
       try {
-        const publications = await api.publicRankingPublications();
-        shared = Boolean(publications.current);
+        const publication = await api.currentPublicRanking();
+        shared = Boolean(publication.current);
         setPublicSharingActive(shared);
       } catch {
         /* the normal sync/status panel reports connectivity problems */
@@ -9506,7 +9501,7 @@ function QueueSettingsControls({
     onSuccess: (updated) => {
       setConfirmOpen(false);
       onReset(updated);
-      void queryClient.invalidateQueries({ queryKey: ["publicRankingPublications"] });
+      void queryClient.invalidateQueries({ queryKey: ["publicRanking"] });
       window.dispatchEvent(new Event("shuttle-queue-public-sharing"));
       toast.success("Queue cleared. Ready for a fresh match.");
     },
@@ -10919,11 +10914,10 @@ function HistoryView({ sessionId }: { sessionId: string }) {
       "sessionPlayers",
       "matches",
       "workspace",
-      "publicRankingPublications",
+      "publicRanking",
     ]) {
       void queryClient.invalidateQueries({
-        queryKey:
-          key === "workspace" || key === "publicRankingPublications" ? [key] : [key, sessionId],
+        queryKey: key === "workspace" || key === "publicRanking" ? [key] : [key, sessionId],
       });
     }
   };
@@ -11193,22 +11187,27 @@ function RankingsSharingControls({ session }: { session: SessionSummary }) {
     useState<PublicRankingPublication | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<PublicRankingPublication | null>(null);
   const [revokeOpener, setRevokeOpener] = useState<HTMLElement | null>(null);
-  const publicationsQuery = useQuery({
-    queryKey: ["publicRankingPublications"],
-    queryFn: api.publicRankingPublications,
+  const [archivePage, setArchivePage] = useState(1);
+  const currentQuery = useQuery({
+    queryKey: ["publicRanking", "current"],
+    queryFn: api.currentPublicRanking,
     retry: false,
     refetchInterval: 30_000,
   });
+  const archivesQuery = useQuery({
+    queryKey: ["publicRanking", "archives", archivePage],
+    queryFn: () => api.publicRankingArchives(archivePage),
+    retry: false,
+    gcTime: 0,
+  });
   useEffect(() => {
-    if (publicationsQuery.isSuccess)
-      setPublicSharingActive(
-        Boolean(visiblePublicRankingPublication(publicationsQuery.data, optimisticPublication)),
-      );
-  }, [publicationsQuery.data, publicationsQuery.isSuccess, optimisticPublication]);
+    if (currentQuery.isSuccess)
+      setPublicSharingActive(Boolean(currentQuery.data.current ?? optimisticPublication));
+  }, [currentQuery.data, currentQuery.isSuccess, optimisticPublication]);
   const refreshAfterPublishError = () => {
     void queryClient.invalidateQueries({ queryKey: ["workspace"] });
     void queryClient.invalidateQueries({ queryKey: ["rankings"] });
-    void queryClient.invalidateQueries({ queryKey: ["publicRankingPublications"] });
+    void queryClient.invalidateQueries({ queryKey: ["publicRanking"] });
     void queryClient.invalidateQueries({ queryKey: ["rankingTracking"] });
   };
   const publish = useMutation({
@@ -11238,12 +11237,11 @@ function RankingsSharingControls({ session }: { session: SessionSummary }) {
     onSuccess: (publication) => {
       setOptimisticPublication(publication);
       setPublicSharingActive(true);
-      queryClient.setQueryData<PublicRankingPublicationResponse>(
-        ["publicRankingPublications"],
-        (previous) => publishedPublicRankingState(previous, publication),
-      );
+      queryClient.setQueryData<PublicRankingCurrentResponse>(["publicRanking", "current"], {
+        current: publication,
+      });
       window.dispatchEvent(new Event("shuttle-queue-public-sharing"));
-      void queryClient.invalidateQueries({ queryKey: ["publicRankingPublications"] });
+      void queryClient.invalidateQueries({ queryKey: ["publicRanking"] });
       void queryClient.invalidateQueries({ queryKey: ["rankingTracking"] });
       void queryClient.invalidateQueries({ queryKey: ["workspace"] });
       toast.success("Public rankings link is ready.");
@@ -11262,28 +11260,33 @@ function RankingsSharingControls({ session }: { session: SessionSummary }) {
   const revoke = useMutation({
     mutationFn: (publication: PublicRankingPublication) => api.revokePublicRankings(publication),
     onSuccess: (publication) => {
-      const previousOptimistic = optimisticPublication;
-      const nextOptimistic = previousOptimistic?.id === publication.id ? null : previousOptimistic;
-      const next = revokedPublicRankingState(
-        queryClient.getQueryData<PublicRankingPublicationResponse>(["publicRankingPublications"]),
-        publication,
-      );
+      const currentWasRevoked = current?.id === publication.id;
+      const nextOptimistic =
+        optimisticPublication?.id === publication.id ? null : optimisticPublication;
+      const nextCurrent = currentWasRevoked ? null : (currentQuery.data?.current ?? null);
       setOptimisticPublication(nextOptimistic);
-      setPublicSharingActive(Boolean(visiblePublicRankingPublication(next, nextOptimistic)));
+      setPublicSharingActive(Boolean(nextCurrent ?? nextOptimistic));
       setRevokeTarget(null);
-      queryClient.setQueryData<PublicRankingPublicationResponse>(
-        ["publicRankingPublications"],
-        next,
-      );
+      queryClient.setQueryData<PublicRankingCurrentResponse>(["publicRanking", "current"], {
+        current: nextCurrent,
+      });
       window.dispatchEvent(new Event("shuttle-queue-public-sharing"));
-      void queryClient.invalidateQueries({ queryKey: ["publicRankingPublications"] });
+      void queryClient.invalidateQueries({ queryKey: ["publicRanking"] });
       void queryClient.invalidateQueries({ queryKey: ["rankingTracking"] });
+      if (!currentWasRevoked)
+        window.setTimeout(
+          () =>
+            document
+              .querySelector<HTMLElement>('[aria-label="Past shared sessions pagination"]')
+              ?.focus(),
+          0,
+        );
       toast.success("Public rankings link revoked.");
     },
     onError: (error) => {
       if (error instanceof ApiError && error.code === "VERSION_CONFLICT") {
         setRevokeTarget(null);
-        void queryClient.invalidateQueries({ queryKey: ["publicRankingPublications"] });
+        void queryClient.invalidateQueries({ queryKey: ["publicRanking"] });
         void queryClient.invalidateQueries({ queryKey: ["rankingTracking"] });
         toast.error(
           "This public rankings link changed on another device. Review the refreshed sharing controls before revoking it again.",
@@ -11291,8 +11294,7 @@ function RankingsSharingControls({ session }: { session: SessionSummary }) {
       }
     },
   });
-  const current = visiblePublicRankingPublication(publicationsQuery.data, optimisticPublication);
-  const archives = publicationsQuery.data?.archives ?? [];
+  const current = currentQuery.data?.current ?? optimisticPublication;
   const copy = async (publication: PublicRankingPublication) => {
     const url = publicRankingUrl(publication);
     if (!url) return;
@@ -11338,7 +11340,7 @@ function RankingsSharingControls({ session }: { session: SessionSummary }) {
               Publish a read-only link for this queue. It shows names and ranking stats only,
               updates about every 8 seconds, and works without a sign-in.
             </p>
-            {publicationsQuery.isError && (
+            {(currentQuery.isError || currentQuery.fetchStatus === "paused") && (
               <p className="mt-3 text-xs text-[#8d4824]">
                 Public sharing controls require an internet connection.
               </p>
@@ -11412,86 +11414,146 @@ function RankingsSharingControls({ session }: { session: SessionSummary }) {
             )}
           </div>
         </div>
-        {archives.length > 0 && (
-          <div className="mt-5 border-t border-[#d5ebe3] pt-4">
-            <p className="text-xs font-bold uppercase tracking-[0.16em] text-[var(--teal)]">
-              Past shared sessions
+      </Card>
+      <Card className="overflow-hidden p-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-5">
+          <h2 className="display text-2xl">Past shared sessions</h2>
+          <Button
+            variant="quiet"
+            loading={archivesQuery.isFetching}
+            onClick={() => void archivesQuery.refetch()}
+          >
+            <RefreshCw size={15} aria-hidden="true" /> Refresh
+          </Button>
+        </div>
+        {archivesQuery.fetchStatus === "paused" ? (
+          <p role="alert" className="px-5 pb-5">
+            Connect to the internet to view past shared sessions.
+          </p>
+        ) : archivesQuery.isError ? (
+          <div className="p-5">
+            <p role="alert" className="text-sm text-[#8d4824]">
+              {errorMessage(archivesQuery.error)}
             </p>
-            <div className="mt-3 space-y-2">
-              {archives.map((publication) => (
-                <div
-                  key={publication.id}
-                  className="flex flex-col justify-between gap-2 rounded-2xl border border-[var(--line)] bg-white p-3 sm:flex-row sm:items-center"
-                >
-                  <div>
-                    <p className="text-sm font-semibold">
-                      {publication.state === "FINAL" ? "Final standings" : "Live standings"}
-                    </p>
-                    <p className="text-xs text-[var(--muted)]">
-                      Started {publicRankingDate(publication.sessionStartedAt)}
-                      {publication.finalizedAt
-                        ? ` · finalized ${publicRankingDate(publication.finalizedAt)}`
-                        : ""}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      variant="quiet"
-                      className="px-3 py-1.5 text-xs"
-                      onClick={() => void copy(publication)}
-                    >
-                      <Copy size={14} /> Copy
-                    </Button>
-                    <a
-                      className="focus-ring inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-[var(--teal)] hover:bg-[#edf8f4]"
-                      href={publicRankingUrl(publication)}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <ExternalLink size={14} /> Open
-                    </a>
-                    <Button
-                      variant="danger"
-                      className="px-3 py-1.5 text-xs"
-                      loading={revoke.isPending && revoke.variables?.id === publication.id}
-                      disabled={revoke.isPending}
-                      onClick={(event) => {
-                        setRevokeOpener(event.currentTarget);
-                        revoke.reset();
-                        setRevokeTarget(publication);
-                      }}
-                    >
-                      Revoke
-                    </Button>
-                    <TrackRankingLink linkId={publication.trackingLinkId} />
-                  </div>
-                </div>
-              ))}
-            </div>
+            <Button variant="quiet" className="mt-3" onClick={() => void archivesQuery.refetch()}>
+              Try again
+            </Button>
           </div>
-        )}
-        {revokeTarget && (
-          <DestructiveConfirmDialog
-            title={
-              revokeTarget.id === current?.id
-                ? "Revoke this public rankings link?"
-                : "Revoke this archived public rankings link?"
-            }
-            body={revokeBody}
-            confirmLabel="Revoke link"
-            pending={revoke.isPending}
-            error={revoke.isError ? revoke.error : undefined}
-            onConfirm={() => revoke.mutate(revokeTarget)}
-            onClose={() => {
-              if (!revoke.isPending) {
-                revoke.reset();
-                setRevokeTarget(null);
-              }
-            }}
-            returnFocusTarget={revokeOpener}
-          />
+        ) : archivesQuery.isPending ? (
+          <LoadingState label="Loading past shared sessions" />
+        ) : (
+          <>
+            <div className="divide-y divide-[var(--line)]">
+              {archivesQuery.data.items.length ? (
+                archivesQuery.data.items.map((publication) => (
+                  <div
+                    key={publication.id}
+                    data-testid={`past-shared-session-${publication.id}`}
+                    className="flex flex-col justify-between gap-2 px-5 py-4 sm:flex-row sm:items-center"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold">
+                        {publication.state === "FINAL" ? "Final standings" : "Live standings"}
+                      </p>
+                      <p className="text-xs text-[var(--muted)]">
+                        Started {publicRankingDate(publication.sessionStartedAt)}
+                        {publication.finalizedAt
+                          ? ` · finalized ${publicRankingDate(publication.finalizedAt)}`
+                          : ""}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="quiet"
+                        className="px-3 py-1.5 text-xs"
+                        onClick={() => void copy(publication)}
+                      >
+                        <Copy size={14} /> Copy
+                      </Button>
+                      <a
+                        className="focus-ring inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-[var(--teal)] hover:bg-[#edf8f4]"
+                        href={publicRankingUrl(publication)}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <ExternalLink size={14} /> Open
+                      </a>
+                      <Button
+                        variant="danger"
+                        className="px-3 py-1.5 text-xs"
+                        loading={revoke.isPending && revoke.variables?.id === publication.id}
+                        disabled={revoke.isPending}
+                        onClick={(event) => {
+                          setRevokeOpener(event.currentTarget);
+                          revoke.reset();
+                          setRevokeTarget(publication);
+                        }}
+                      >
+                        Revoke
+                      </Button>
+                      <TrackRankingLink linkId={publication.trackingLinkId} />
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="p-5 text-sm text-[var(--muted)]">No past shared sessions yet.</p>
+              )}
+            </div>
+            <nav
+              tabIndex={-1}
+              aria-label="Past shared sessions pagination"
+              className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-t border-[var(--line)] p-4"
+            >
+              <Button
+                variant="quiet"
+                className="justify-self-start"
+                disabled={archivesQuery.data.pagination.page <= 1}
+                onClick={() => setArchivePage(archivesQuery.data.pagination.page - 1)}
+              >
+                Previous
+              </Button>
+              <p aria-live="polite" className="text-center text-xs text-[var(--muted)]">
+                Page {archivesQuery.data.pagination.page} · Showing{" "}
+                {archivesQuery.data.items.length
+                  ? `${(archivesQuery.data.pagination.page - 1) * archivesQuery.data.pagination.pageSize + 1}–${(archivesQuery.data.pagination.page - 1) * archivesQuery.data.pagination.pageSize + archivesQuery.data.items.length}`
+                  : "0"}{" "}
+                of {archivesQuery.data.pagination.total} results
+              </p>
+              <Button
+                variant="quiet"
+                className="justify-self-end"
+                disabled={
+                  archivesQuery.data.pagination.page >= archivesQuery.data.pagination.totalPages
+                }
+                onClick={() => setArchivePage(archivesQuery.data.pagination.page + 1)}
+              >
+                Next
+              </Button>
+            </nav>
+          </>
         )}
       </Card>
+      {revokeTarget && (
+        <DestructiveConfirmDialog
+          title={
+            revokeTarget.id === current?.id
+              ? "Revoke this public rankings link?"
+              : "Revoke this archived public rankings link?"
+          }
+          body={revokeBody}
+          confirmLabel="Revoke link"
+          pending={revoke.isPending}
+          error={revoke.isError ? revoke.error : undefined}
+          onConfirm={() => revoke.mutate(revokeTarget)}
+          onClose={() => {
+            if (!revoke.isPending) {
+              revoke.reset();
+              setRevokeTarget(null);
+            }
+          }}
+          returnFocusTarget={revokeOpener}
+        />
+      )}
     </>
   );
 }
@@ -11547,8 +11609,6 @@ function RankingsView({ sessionId, session }: { sessionId: string; session?: Ses
           <Download size={16} /> {saving ? "Saving…" : "Save to device"}
         </Button>
       </div>
-      {sessionForSharing && <RankingsSharingControls session={sessionForSharing} />}
-      <RankingTrackingLinks />
       <Card className="overflow-hidden p-0">
         {rankingsQuery.isPending ? (
           <div className="p-6 text-sm text-[var(--muted)]">Loading rankings…</div>
@@ -11633,6 +11693,8 @@ function RankingsView({ sessionId, session }: { sessionId: string; session?: Ses
           </>
         )}
       </Card>
+      {sessionForSharing && <RankingsSharingControls session={sessionForSharing} />}
+      <RankingTrackingLinks />
     </div>
   );
 }

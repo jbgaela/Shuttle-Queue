@@ -9,6 +9,7 @@ const baseUrl = "/api/v2";
 const REQUEST_TIMEOUT_MS = 15_000;
 const SYNC_REQUEST_TIMEOUT_MS = 60_000;
 export const RANKING_TRACKING_PAGE_SIZE = 10;
+export const RANKING_TRACKING_LINKS_PAGE_SIZE = 5;
 let csrfTokenCache: string | null = null;
 let csrfRefreshPromise: Promise<string | null> | null = null;
 let publicSharingActive =
@@ -814,6 +815,10 @@ export const api = {
   rankings: (_workspaceId: string) => request<RankingPayload>("/rankings"),
   publicRankingPublications: () =>
     request<PublicRankingPublicationResponse>("/workspace/public-rankings"),
+  currentPublicRanking: () =>
+    request<PublicRankingCurrentResponse>("/workspace/public-rankings?view=current"),
+  publicRankingArchives: (page: number) =>
+    request<PublicRankingArchiveResponse>(`/workspace/public-rankings/archives?page=${page}`),
   publishPublicRankings: (version: number) =>
     requestOnline<PublicRankingPublication>("/workspace/public-rankings/publish", {
       method: "POST",
@@ -852,7 +857,7 @@ export const api = {
     ).then((value) => validatedTracking(rankingVisitAccessSchema, value)),
   rankingTrackingLinks: (cursor?: string, accountId?: string) =>
     requestOnline<RankingTrackingLinks>(
-      `${accountId ? `/admin/accounts/${encodeURIComponent(accountId)}/public-ranking-links` : "/workspace/public-rankings/tracking-links"}?limit=${RANKING_TRACKING_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+      `${accountId ? `/admin/accounts/${encodeURIComponent(accountId)}/public-ranking-links` : "/workspace/public-rankings/tracking-links"}?limit=${accountId ? RANKING_TRACKING_PAGE_SIZE : RANKING_TRACKING_LINKS_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
       { cache: "no-store" },
     ).then((value) => validatedTracking(rankingTrackingLinksSchema, value)),
   rankingTrackingVisits: (linkId: string, cursor?: string, status?: RankingLocationStatus) =>
@@ -1414,6 +1419,11 @@ export type PublicRankingPublication = {
 export type PublicRankingPublicationResponse = {
   current: PublicRankingPublication | null;
   archives: PublicRankingPublication[];
+};
+export type PublicRankingCurrentResponse = { current: PublicRankingPublication | null };
+export type PublicRankingArchiveResponse = {
+  items: PublicRankingPublication[];
+  pagination: HistoryPagination;
 };
 export type FeeConfig = {
   id: string;

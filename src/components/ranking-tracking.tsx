@@ -7,6 +7,7 @@ import { ArrowLeft, Eye, RefreshCw } from "lucide-react";
 import {
   api,
   onAuthRequired,
+  RANKING_TRACKING_LINKS_PAGE_SIZE,
   RANKING_TRACKING_PAGE_SIZE,
   type RankingLocationStatus,
   type RankingTrackingLink,
@@ -77,26 +78,28 @@ function TrackingPagination({
   nextCursor,
   itemCount,
   totalCount,
+  pageSize,
+  label,
 }: {
   cursors: string[];
   setCursors: (value: string[]) => void;
   nextCursor: string | null;
   itemCount: number;
   totalCount: number | undefined;
+  pageSize: number;
+  label: string;
 }) {
   const currentPage = cursors.length + 1;
-  const firstResult = itemCount ? cursors.length * RANKING_TRACKING_PAGE_SIZE + 1 : 0;
+  const firstResult = itemCount ? cursors.length * pageSize + 1 : 0;
   const lastResult = itemCount ? firstResult + itemCount - 1 : 0;
   const remainingResults =
     totalCount === undefined ? undefined : Math.max(totalCount - lastResult, 0);
   const remainingPages =
-    remainingResults === undefined
-      ? undefined
-      : Math.ceil(remainingResults / RANKING_TRACKING_PAGE_SIZE);
+    remainingResults === undefined ? undefined : Math.ceil(remainingResults / pageSize);
 
   return (
     <nav
-      aria-label="Tracking pagination"
+      aria-label={label}
       className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-t border-[var(--line)] p-4"
     >
       <Button
@@ -281,6 +284,8 @@ export function RankingTrackingLinks({
             nextCursor={query.data.nextCursor}
             itemCount={query.data.items.length}
             totalCount={query.data.totalCount}
+            pageSize={accountId ? RANKING_TRACKING_PAGE_SIZE : RANKING_TRACKING_LINKS_PAGE_SIZE}
+            label={accountId ? "Issued links pagination" : "Link tracking history pagination"}
           />
         </>
       )}
@@ -468,6 +473,8 @@ export function RankingTrackingTable({
               nextCursor={query.data.nextCursor}
               itemCount={query.data.items.length}
               totalCount={query.data.totalCount}
+              pageSize={RANKING_TRACKING_PAGE_SIZE}
+              label="Shared link visits pagination"
             />
           </>
         )}

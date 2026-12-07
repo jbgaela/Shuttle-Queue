@@ -180,6 +180,15 @@ async function mockHistoryApi(route: Route) {
     await route.fulfill({ json: { data: { current: null, archives: [] } }, headers });
     return;
   }
+  if (path === "/workspace/public-rankings/archives") {
+    await route.fulfill({
+      json: {
+        data: { items: [], pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } },
+      },
+      headers,
+    });
+    return;
+  }
   await route.fulfill({
     status: 404,
     json: { error: { message: "Unexpected History test request" } },

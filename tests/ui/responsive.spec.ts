@@ -380,6 +380,15 @@ async function mockLiveApi(route: Route) {
     await route.fulfill({ json: { data: { current: null, archives: [] } }, headers: corsHeaders });
     return;
   }
+  if (path === "/workspace/public-rankings/archives") {
+    await route.fulfill({
+      json: {
+        data: { items: [], pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } },
+      },
+      headers: corsHeaders,
+    });
+    return;
+  }
   await route.fulfill({
     status: 404,
     json: { error: { message: "Unexpected test request" } },
@@ -626,6 +635,26 @@ async function mockRankingApi(route: Route) {
           version: id === "publication-current" ? 8 : 4,
         },
       },
+      headers: corsHeaders,
+    });
+    return;
+  }
+  if (path === "/workspace/public-rankings/archives") {
+    const items = rankingPublications().archives;
+    await route.fulfill({
+      json: {
+        data: {
+          items,
+          pagination: { page: 1, pageSize: 5, total: items.length, totalPages: 1 },
+        },
+      },
+      headers: corsHeaders,
+    });
+    return;
+  }
+  if (path === "/workspace/public-rankings/tracking-links") {
+    await route.fulfill({
+      json: { data: { items: [], nextCursor: null, totalCount: 0 } },
       headers: corsHeaders,
     });
     return;

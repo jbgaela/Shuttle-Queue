@@ -817,6 +817,14 @@ test("rankings expose Track beside Revoke and keep revoked link history reachabl
 }) => {
   await routeApi(page, "**/api/v2/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/workspace/public-rankings/archives")) {
+      await route.fulfill({
+        json: {
+          data: { items: [], pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } },
+        },
+      });
+      return;
+    }
     if (path.endsWith("/workspace/public-rankings")) {
       await route.fulfill({
         json: {
@@ -862,6 +870,224 @@ test("rankings expose Track beside Revoke and keep revoked link history reachabl
   await expect(page.locator('a[href="/rankings/tracking/revoked-link"]')).toBeVisible();
   await track.click();
   await expect(page.getByRole("heading", { name: "Shared link visits" })).toBeVisible();
+});
+
+test("Rankings archive and tracking histories paginate independently by five", async ({ page }) => {
+  const archived = Array.from({ length: 12 }, (_, index) => {
+    const day = 12 - index;
+    const startedAt = new Date(Date.UTC(2026, 11, day)).toISOString();
+    return {
+      id: `publication-${index + 1}`,
+      token: `public-token-${index + 1}`,
+      state: "FINAL",
+      sessionStartedAt: startedAt,
+      publishedAt: startedAt,
+      finalizedAt: startedAt,
+      version: 1,
+      trackingLinkId: `tracking-${index + 1}`,
+    };
+  });
+  const revokedArchives = new Set<string>();
+  const archiveRequests: number[] = [];
+  const trackingRequests: Array<{ limit: string | null; cursor: string | null }> = [];
+  let failNextArchiveRequest = false;
+  let emptyArchives = false;
+  const trackingItems = Array.from({ length: 6 }, (_, index) => ({
+    ...link,
+    id: `tracking-${index + 1}`,
+    issuedAt: new Date(Date.UTC(2026, 8, 22, 7, 42, 18 + index)).toISOString(),
+    revokedAt: index === 0 ? published : null,
+  }));
+
+  await routeApi(page, "**/api/v2/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path === "/api/v2/sync/snapshot") {
+      const snapshot = guidedSnapshot();
+      await route.fulfill({
+        json: {
+          data: {
+            snapshot: {
+              ...snapshot,
+              workspace: { ...snapshot.workspace, scoringTarget: 21 },
+            },
+            cloudRevision: 1,
+          },
+        },
+      });
+      return;
+    }
+    if (path === "/api/v2/workspace/public-rankings/archives") {
+      const requestedPage = Number(url.searchParams.get("page") ?? 1);
+      archiveRequests.push(requestedPage);
+      if (failNextArchiveRequest) {
+        failNextArchiveRequest = false;
+        await route.fulfill({
+          status: 503,
+          json: { error: { message: "Archive history is temporarily unavailable." } },
+        });
+        return;
+      }
+      const items = emptyArchives
+        ? []
+        : archived.filter((publication) => !revokedArchives.has(publication.id));
+      const totalPages = Math.max(1, Math.ceil(items.length / 5));
+      const pageNumber = Math.min(requestedPage, totalPages);
+      await route.fulfill({
+        json: {
+          data: {
+            items: items.slice((pageNumber - 1) * 5, pageNumber * 5),
+            pagination: { page: pageNumber, pageSize: 5, total: items.length, totalPages },
+          },
+        },
+      });
+      return;
+    }
+    if (path.endsWith("/revoke") && route.request().method() === "POST") {
+      const id = path.split("/").at(-2) ?? "";
+      revokedArchives.add(id);
+      await route.fulfill({
+        json: { data: { id, state: "REVOKED", revokedAt: published, version: 2 } },
+      });
+      return;
+    }
+    if (path.endsWith("/tracking-links")) {
+      trackingRequests.push({
+        limit: url.searchParams.get("limit"),
+        cursor: url.searchParams.get("cursor"),
+      });
+      const secondPage = url.searchParams.has("cursor");
+      await route.fulfill({
+        json: {
+          data: {
+            items: secondPage ? trackingItems.slice(5) : trackingItems.slice(0, 5),
+            nextCursor: secondPage ? null : "tracking-cursor-2",
+            totalCount: trackingItems.length,
+          },
+        },
+      });
+      return;
+    }
+    if (path.endsWith("/workspace/public-rankings")) {
+      await route.fulfill({ json: { data: { current: null, archives: [] } } });
+      return;
+    }
+    await mockGuidedApi(route);
+  });
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/?tab=rankings");
+  await expect(page.getByText("Current queue rankings", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Past shared sessions" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Link tracking history" })).toBeVisible();
+  const orderedSections = [
+    page.getByText("Current queue rankings", { exact: true }),
+    page.getByText("Public rankings", { exact: true }),
+    page.getByRole("heading", { name: "Past shared sessions" }),
+    page.getByRole("heading", { name: "Link tracking history" }),
+  ];
+  const sectionPositions = await Promise.all(
+    orderedSections.map((section) =>
+      section.evaluate((element) => element.getBoundingClientRect().top),
+    ),
+  );
+  expect(sectionPositions).toEqual([...sectionPositions].sort((left, right) => left - right));
+
+  const archivePager = page.getByRole("navigation", {
+    name: "Past shared sessions pagination",
+  });
+  const trackingPager = page.getByRole("navigation", {
+    name: "Link tracking history pagination",
+  });
+  await expect(page.getByTestId("past-shared-session-publication-1")).toBeVisible();
+  await expect(page.locator('[data-testid^="past-shared-session-"]')).toHaveCount(5);
+  await expect(archivePager).toContainText("Page 1 · Showing 1–5 of 12 results");
+  await expect(trackingPager).toContainText("Page 1");
+  await expect(trackingPager).toContainText("Showing 1–5 of 6 results");
+  await expect(page.getByText(/Revoked · Session/)).toBeVisible();
+  expect(trackingRequests[0]).toEqual({ limit: "5", cursor: null });
+
+  await page.screenshot({
+    path: test.info().outputPath("rankings-tab-desktop.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const mobileSectionPositions = await Promise.all(
+    orderedSections.map((section) =>
+      section.evaluate((element) => element.getBoundingClientRect().top),
+    ),
+  );
+  expect(mobileSectionPositions).toEqual(
+    [...mobileSectionPositions].sort((left, right) => left - right),
+  );
+  await page.screenshot({
+    path: test.info().outputPath("rankings-tab-mobile.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const nextArchivePage = archivePager.getByRole("button", { name: "Next" });
+  await nextArchivePage.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("past-shared-session-publication-6")).toBeVisible();
+  await expect(archivePager).toContainText("Page 2 · Showing 6–10 of 12 results");
+  await archivePager.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByTestId("past-shared-session-publication-11")).toBeVisible();
+  await expect(archivePager).toContainText("Page 3 · Showing 11–12 of 12 results");
+  await archivePager.getByRole("button", { name: "Previous" }).click();
+  await expect(archivePager).toContainText("Page 2 · Showing 6–10 of 12 results");
+  await expect(trackingPager).toContainText("Page 1");
+
+  await trackingPager.getByRole("button", { name: "Next" }).click();
+  await expect(trackingPager).toContainText("Page 2");
+  await expect(trackingPager).toContainText("Showing 6–6 of 6 results");
+  await expect.poll(() => trackingRequests.at(-1)?.cursor).toBe("tracking-cursor-2");
+  expect(trackingRequests.at(-1)?.limit).toBe("5");
+
+  await archivePager.getByRole("button", { name: "Next" }).click();
+  const lastArchivePage = page.getByTestId("past-shared-session-publication-11");
+  await expect(lastArchivePage).toBeVisible();
+  for (const publicationId of ["publication-12", "publication-11"]) {
+    await page
+      .getByTestId(`past-shared-session-${publicationId}`)
+      .getByRole("button", { name: "Revoke", exact: true })
+      .click();
+    await page.getByRole("dialog").getByRole("button", { name: "Revoke link" }).click();
+    await expect(
+      page.getByText("Public rankings link revoked.", { exact: true }).last(),
+    ).toBeVisible();
+  }
+  await expect(archivePager).toContainText("Page 2 · Showing 6–10 of 10 results");
+  await expect(archivePager).toBeFocused();
+
+  const archiveRefresh = page.getByRole("button", { name: "Refresh" }).first();
+  failNextArchiveRequest = true;
+  await archiveRefresh.click();
+  await expect(page.getByText("Archive history is temporarily unavailable.")).toBeVisible();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(archivePager).toContainText("Page 2 · Showing 6–10 of 10 results");
+
+  const requestCountBeforeOffline = archiveRequests.length;
+  await page.context().setOffline(true);
+  await archiveRefresh.click();
+  await expect(
+    page.getByText(
+      "Connect to the internet to use this feature. Your saved offline queue is still available.",
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  await page.context().setOffline(false);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => archiveRequests.length).toBeGreaterThan(requestCountBeforeOffline);
+  await expect(archivePager).toContainText("Page 2 · Showing 6–10 of 10 results");
+
+  emptyArchives = true;
+  await archiveRefresh.click();
+  await expect(page.getByText("No past shared sessions yet.")).toBeVisible();
+  await expect(archivePager).toContainText("Page 1 · Showing 0 of 0 results");
+
+  expect(archiveRequests).toContain(3);
+  expect(archiveRequests).toContain(2);
 });
 
 test("Super Admin can navigate from an account to its issued links", async ({ page }) => {
