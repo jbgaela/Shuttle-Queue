@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 declare global {
   interface Window {
     syncTest: typeof Bridge;
+    syncActivity: { active: boolean; completed: boolean };
   }
 }
 
@@ -25,6 +26,23 @@ async function fault(path: string) {
 }
 async function bridge(page: Page) {
   await page.addScriptTag({ path: "/artifacts/browser-bridge.js" });
+}
+async function monitorBackgroundSync(page: Page) {
+  await page.addInitScript(() => {
+    window.syncActivity = { active: false, completed: false };
+    window.addEventListener("shuttle-queue-sync-activity", (event) => {
+      const detail = (event as CustomEvent<{ syncing: boolean }>).detail;
+      window.syncActivity = {
+        active: detail.syncing,
+        completed: window.syncActivity.completed || !detail.syncing,
+      };
+    });
+  });
+}
+async function waitForBackgroundSync(page: Page) {
+  await expect
+    .poll(() => page.evaluate(() => window.syncActivity.completed && !window.syncActivity.active))
+    .toBe(true);
 }
 async function assetDownloads(reset = false) {
   const response = await fetch("http://127.0.0.1:4002/asset-count" + (reset ? "?reset=1" : ""));
@@ -147,6 +165,94 @@ test("Auto Create rotates fair mixed-gender previews online and offline without 
   await expect.poll(readLineup).not.toEqual(firstLineup);
   expect(suggestionRequests).toBe(1);
   expect((await local(page)).snapshot?.matches).toHaveLength(0);
+});
+
+test("a saved queue opens while its startup sync is held", async ({ page }, info) => {
+  await monitorBackgroundSync(page);
+  await login(page, `browser-${info.project.name}-startup-sync-held`);
+  await waitForBackgroundSync(page);
+  await fault("arm-request?mode=hold&method=GET&path=%2Fapi%2Fv2%2Fsync%2Fsnapshot");
+  await page.reload();
+  await expect(page.getByTestId("offline-workspace-ready")).toBeAttached();
+  await expect.poll(async () => (await fetch("http://127.0.0.1:4002/observed")).ok).toBe(true);
+  await expect(page.getByRole("heading", { name: "Preparing your offline workspace" })).toHaveCount(
+    0,
+  );
+  await fault("release");
+  await bridge(page);
+  await expect.poll(async () => (await local(page)).meta?.dirty).toBe(false);
+});
+
+test("a restored queue stays usable while background sync is held", async ({ page }, info) => {
+  await monitorBackgroundSync(page);
+  await login(page, `browser-${info.project.name}-resume-during-sync`);
+  const scoring = page.getByRole("dialog", { name: "What score are we playing to?" });
+  if (await scoring.count()) {
+    await scoring.getByRole("radio", { name: "21", exact: true }).check();
+    await scoring.getByRole("button", { name: "Save scoring" }).click();
+  }
+  await waitForBackgroundSync(page);
+  await page.getByRole("button", { name: "Queue", exact: true }).click();
+  await page.getByRole("button", { name: "Auto Create", exact: true }).click();
+  const preview = page.getByTestId("auto-create-preview");
+  await expect(preview).toBeVisible();
+
+  await fault("arm-request?mode=hold&method=GET&path=%2Fapi%2Fv2%2Fsync%2Fsnapshot");
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
+  );
+  await expect.poll(async () => (await fetch("http://127.0.0.1:4002/observed")).ok).toBe(true);
+  await expect(page.getByTestId("offline-workspace-ready")).toBeAttached();
+  await expect(page.getByRole("heading", { name: "Preparing your offline workspace" })).toHaveCount(
+    0,
+  );
+  await expect(preview).toBeVisible();
+
+  const court = (await local(page)).snapshot!.courts[0]!;
+  await page.getByLabel("Court for immediate start").selectOption(court.id);
+  await page.getByRole("button", { name: "Start match", exact: true }).click();
+  await expect.poll(async () => (await local(page)).snapshot?.matches.length).toBe(1);
+  const matchId = (await local(page)).snapshot!.matches[0]!.id;
+  await page.getByRole("button", { name: "Live", exact: true }).click();
+  await page.getByRole("button", { name: "Enter final score", exact: true }).click();
+  const score = page.getByRole("dialog", { name: "Record the score" });
+  await score
+    .getByLabel(/game 1 score$/)
+    .nth(0)
+    .fill("31");
+  await score
+    .getByLabel(/game 1 score$/)
+    .nth(1)
+    .fill("30");
+  await score.getByRole("button", { name: "Confirm final score" }).click();
+  await expect.poll(async () => (await local(page)).snapshot?.matches[0]?.status).toBe("COMPLETED");
+
+  const saved = await local(page);
+  expect(saved.snapshot?.matches.filter((match) => match.id === matchId)).toHaveLength(1);
+  expect(saved.snapshot?.matches[0]?.scoreRevisions[0]?.games[0]).toMatchObject({
+    teamAScore: 31,
+    teamBScore: 30,
+  });
+  expect(saved.meta?.dirty).toBe(true);
+
+  await fault("release");
+  await expect.poll(async () => (await local(page)).meta?.dirty, { timeout: 30_000 }).toBe(false);
+  const remote = (await cloud(page)).snapshot;
+  expect(remote.matches.filter((match) => match.id === matchId)).toHaveLength(1);
+  expect(remote.matches.find((match) => match.id === matchId)?.status).toBe("COMPLETED");
+});
+
+test("a temporary auth status failure reopens the saved queue", async ({ page }, info) => {
+  await login(page, `browser-${info.project.name}-auth-refresh-outage`);
+  await fault("arm-request?mode=unavailable&method=GET&path=%2Fapi%2Fv2%2Fauth%2Fme");
+  await page.reload();
+  await expect.poll(async () => (await fetch("http://127.0.0.1:4002/observed")).ok).toBe(true);
+  await expect(page.getByTestId("offline-workspace-ready")).toBeAttached();
+  await expect(page.getByRole("heading", { name: "Preparing your offline workspace" })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("dialog", { name: "Sign in to continue" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Settings", exact: true }).first()).toBeVisible();
 });
 
 test("session scoring setup survives offline reload and records matching final scores", async ({
