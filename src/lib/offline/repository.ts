@@ -498,32 +498,33 @@ const matchView = (snapshot: CloudSnapshotV2, match: DomainMatch): Match => {
   const autoCreate =
     Boolean((match.suggestionExplanation as Record<string, unknown> | null)?.autoCreate) &&
     !(match.suggestionExplanation as Record<string, unknown> | null)?.overrideToManual;
-  const advisory = autoCreate
-    ? null
-    : lowSkillLoneFemaleAdvisory(
-        advisoryPlayers
-          .filter(({ participant }) => participant.team === "A")
-          .map(
-            ({ participant, player }) =>
-              ({
-                id: participant.queuePlayerId,
-                displayName: player?.displayName ?? "Player",
-                gender: player?.gender ?? "",
-                skillLevel: player?.skillLevel ?? "",
-              }) as MatchPlayer,
-          ),
-        advisoryPlayers
-          .filter(({ participant }) => participant.team === "B")
-          .map(
-            ({ participant, player }) =>
-              ({
-                id: participant.queuePlayerId,
-                displayName: player?.displayName ?? "Player",
-                gender: player?.gender ?? "",
-                skillLevel: player?.skillLevel ?? "",
-              }) as MatchPlayer,
-          ),
-      );
+  const advisory =
+    autoCreate || match.source === "MANUAL"
+      ? null
+      : lowSkillLoneFemaleAdvisory(
+          advisoryPlayers
+            .filter(({ participant }) => participant.team === "A")
+            .map(
+              ({ participant, player }) =>
+                ({
+                  id: participant.queuePlayerId,
+                  displayName: player?.displayName ?? "Player",
+                  gender: player?.gender ?? "",
+                  skillLevel: player?.skillLevel ?? "",
+                }) as MatchPlayer,
+            ),
+          advisoryPlayers
+            .filter(({ participant }) => participant.team === "B")
+            .map(
+              ({ participant, player }) =>
+                ({
+                  id: participant.queuePlayerId,
+                  displayName: player?.displayName ?? "Player",
+                  gender: player?.gender ?? "",
+                  skillLevel: player?.skillLevel ?? "",
+                }) as MatchPlayer,
+            ),
+        );
   return {
     id: match.id,
     status: match.status,
@@ -1512,10 +1513,15 @@ async function createMatchStacked(accountId: string, body: Record<string, unknow
     )
       throw new Error("Choose one player per team for singles or two per team for doubles.");
     const manualQueue = !body.suggestionToken && !body.courtId;
+    const manualMatch = !body.suggestionToken && !body.suggestionPayload;
     const players = ids.map((queuePlayerId) => findQueuePlayer(snapshot, queuePlayerId));
     if (players.some((player) => !player))
       throw new Error("Every selected player must be in the current queue.");
-    const allowed = manualQueue ? ["WAITING", "QUEUED", "PLAYING", "RESTING"] : ["WAITING"];
+    const allowed = manualQueue
+      ? ["WAITING", "QUEUED", "PLAYING", "RESTING"]
+      : manualMatch
+        ? ["WAITING", "RESTING"]
+        : ["WAITING"];
     if (players.some((player) => !player || !allowed.includes(player.status)))
       throw new Error(
         manualQueue
@@ -1587,14 +1593,15 @@ async function createMatchStacked(accountId: string, body: Record<string, unknow
     );
     if (suggestionPayload?.mode === "GUIDED" && !overrideToManual)
       validateGuidedMutation(teamAPlayers, teamBPlayers, synergyError);
-    else if (synergyError) throw new Error(`SYNERGY_TEAM_LINEUP: ${synergyError}`);
+    else if (!manualMatch && synergyError) throw new Error(`SYNERGY_TEAM_LINEUP: ${synergyError}`);
     let generatedLoneFemalePolicy: ReturnType<typeof loneFemalePolicy> | null = null;
-    let generatedMatchupAdvisory: ReturnType<typeof lowSkillLoneFemaleAdvisory> = autoCreateMatch
-      ? null
-      : lowSkillLoneFemaleAdvisory(
-          teamA.map((queuePlayerId) => toMatchPlayer(findQueuePlayer(snapshot, queuePlayerId)!)),
-          teamB.map((queuePlayerId) => toMatchPlayer(findQueuePlayer(snapshot, queuePlayerId)!)),
-        );
+    let generatedMatchupAdvisory: ReturnType<typeof lowSkillLoneFemaleAdvisory> =
+      manualMatch || autoCreateMatch
+        ? null
+        : lowSkillLoneFemaleAdvisory(
+            teamA.map((queuePlayerId) => toMatchPlayer(findQueuePlayer(snapshot, queuePlayerId)!)),
+            teamB.map((queuePlayerId) => toMatchPlayer(findQueuePlayer(snapshot, queuePlayerId)!)),
+          );
     if (suggestionPayload && !overrideToManual) {
       generatedLoneFemalePolicy = autoCreateMatch
         ? null
@@ -1668,7 +1675,7 @@ async function createMatchStacked(accountId: string, body: Record<string, unknow
         `MODE_CONSTRAINT_VIOLATION: Generated matchups cannot pair a Newbie with an incompatible partner.`,
       );
     }
-    if (body.courtId || body.suggestionToken) {
+    if (!manualMatch && (body.courtId || body.suggestionToken)) {
       const blocked = (players as DomainQueuePlayer[]).filter(
         (player) => Date.parse(restEligibleAt(player, snapshot)) > Date.now(),
       );
@@ -1680,6 +1687,24 @@ async function createMatchStacked(accountId: string, body: Record<string, unknow
     const court = body.courtId ? findCourt(snapshot, String(body.courtId)) : undefined;
     if (body.courtId && (!court || court.status !== "AVAILABLE" || court.currentMatchId))
       throw new Error("The selected court is not available.");
+    if (manualMatch && court) {
+      const activeMatch = snapshot.matches.find(
+        (match) =>
+          match.status === "IN_PROGRESS" &&
+          match.participants.some((participant) => ids.includes(participant.queuePlayerId)),
+      );
+      if (activeMatch)
+        throw new Error("PLAYER_BUSY: One or more players are already playing another match.");
+      const queuedReservation = snapshot.matches.find(
+        (match) =>
+          match.status === "QUEUED" &&
+          match.participants.some((participant) => ids.includes(participant.queuePlayerId)),
+      );
+      if (queuedReservation)
+        throw new Error(
+          "PLAYER_RESERVED: One or more players are reserved by another queued matchup.",
+        );
+    }
     const createdAt = now();
     const adjusted = Boolean(body.suggestionAdjusted);
     const challengeAdjusted = suggestionPayload?.mode === "UNDEFEATED_CHALLENGE" && adjusted;
@@ -1824,6 +1849,8 @@ async function createMatchStacked(accountId: string, body: Record<string, unknow
       court.version += 1;
     }
     reconcileOfflinePlayers(snapshot, ids, createdAt);
+    if (court && match.source === "MANUAL")
+      for (const player of players as DomainQueuePlayer[]) player.restStartedAt = null;
     if (court) serveOfflineLatePenalties(snapshot, ids);
     snapshot.workspace.matchmakingRevision += 1;
     snapshot.workspace.version += 1;
@@ -2132,6 +2159,7 @@ async function startMatchStacked(
       court.currentMatchId
     )
       throw new Error("The selected court is not available.");
+    const manualMatch = match.source === "MANUAL";
     const ids = match.participants.map((participant) => participant.queuePlayerId);
     if (
       snapshot.matches.some(
@@ -2141,8 +2169,37 @@ async function startMatchStacked(
       )
     )
       throw new Error("This matchup is waiting for a player to finish their current match.");
+    const queuedReservations = snapshot.matches
+      .filter(
+        (candidate) =>
+          candidate.status === "QUEUED" &&
+          candidate.participants.some((participant) => ids.includes(participant.queuePlayerId)),
+      )
+      .sort(
+        (a, b) => String(a.queuedAt).localeCompare(String(b.queuedAt)) || a.id.localeCompare(b.id),
+      );
+    const firstReservationByPlayer = new Map<string, string>();
+    for (const reservation of queuedReservations)
+      for (const participant of reservation.participants)
+        if (!firstReservationByPlayer.has(participant.queuePlayerId))
+          firstReservationByPlayer.set(participant.queuePlayerId, reservation.id);
+    if (
+      manualMatch &&
+      ids.some((queuePlayerId) => firstReservationByPlayer.get(queuePlayerId) !== match.id)
+    )
+      throw new Error(
+        "PLAYER_RESERVED: One or more players are reserved by an earlier queued matchup.",
+      );
     const players = ids.map((queuePlayerId) => findQueuePlayer(snapshot, queuePlayerId));
-    if (players.some((player) => !player || !["WAITING", "QUEUED"].includes(player.status)))
+    if (
+      players.some(
+        (player) =>
+          !player ||
+          !(manualMatch ? ["WAITING", "QUEUED", "RESTING"] : ["WAITING", "QUEUED"]).includes(
+            player.status,
+          ),
+      )
+    )
       throw new Error("This matchup is not ready to start.");
     const startPlayers = players as DomainQueuePlayer[];
     const startTeamAIds = match.participants
@@ -2208,11 +2265,13 @@ async function startMatchStacked(
         .map((participant) => startToMatchPlayer(participant.queuePlayerId)),
       (snapshot.synergyTeams ?? []) as any,
     );
-    if (match.matchmakingMode === "GUIDED")
+    if (!manualMatch && match.matchmakingMode === "GUIDED")
       validateGuidedMutation(startTeamA, startTeamB, startSynergyError);
-    else if (startSynergyError) throw new Error(`SYNERGY_TEAM_LINEUP: ${startSynergyError}`);
+    else if (!manualMatch && startSynergyError)
+      throw new Error(`SYNERGY_TEAM_LINEUP: ${startSynergyError}`);
     const autoCreate = Boolean(startExplanation?.autoCreate) && !startExplanation?.overrideToManual;
-    const startAdvisory = autoCreate ? null : lowSkillLoneFemaleAdvisory(startTeamA, startTeamB);
+    const startAdvisory =
+      manualMatch || autoCreate ? null : lowSkillLoneFemaleAdvisory(startTeamA, startTeamB);
     if (startAdvisory && !playerPreferenceConfirmed)
       throw preferenceConfirmationError(startAdvisory);
     if (startExplanation || startAdvisory)
@@ -2310,9 +2369,11 @@ async function startMatchStacked(
           );
       }
     }
-    const blocked = (players as DomainQueuePlayer[]).filter(
-      (player) => Date.parse(restEligibleAt(player, snapshot)) > Date.now(),
-    );
+    const blocked = manualMatch
+      ? []
+      : (players as DomainQueuePlayer[]).filter(
+          (player) => Date.parse(restEligibleAt(player, snapshot)) > Date.now(),
+        );
     if (blocked.length)
       throw new Error(
         `REST_REQUIRED: ${blocked.map((player) => player.displayName).join(", ")} must complete the configured rest period before playing again.`,
@@ -2328,6 +2389,7 @@ async function startMatchStacked(
     court.currentMatchId = match.id;
     court.version += 1;
     reconcileOfflinePlayers(snapshot, ids, startedAt);
+    if (manualMatch) for (const player of startPlayers) player.restStartedAt = null;
     serveOfflineLatePenalties(snapshot, ids);
     snapshot.workspace.matchmakingRevision += 1;
     snapshot.workspace.version += 1;
@@ -2372,6 +2434,7 @@ async function updateMatchStacked(
     const teamB = Array.isArray(body.teamB) ? body.teamB.map(String) : [];
     const ids = [...teamA, ...teamB];
     const live = match?.status === "IN_PROGRESS";
+    const manualQueued = !live && match?.status === "QUEUED" && match.source === "MANUAL";
     if (!match || !["QUEUED", "IN_PROGRESS"].includes(match.status))
       throw new Error("Only queued or playing matches can be edited.");
     if (!live && body.courtId !== undefined)
@@ -2418,7 +2481,11 @@ async function updateMatchStacked(
             ? originalIds.has(player.id)
               ? player.status !== "PLAYING"
               : player.status !== "WAITING"
-            : !["WAITING", "QUEUED", "PLAYING"].includes(player.status)),
+            : !(
+                manualQueued
+                  ? ["WAITING", "QUEUED", "PLAYING", "RESTING"]
+                  : ["WAITING", "QUEUED", "PLAYING"]
+              ).includes(player.status)),
       )
     )
       throw new Error(
@@ -2467,7 +2534,7 @@ async function updateMatchStacked(
       }),
       (snapshot.synergyTeams ?? []) as any,
     );
-    if (synergyError && match.matchmakingMode !== "GUIDED")
+    if (synergyError && match.matchmakingMode !== "GUIDED" && !manualQueued)
       throw new Error(`SYNERGY_TEAM_LINEUP: ${synergyError}`);
     const toMatchPlayer = (queuePlayerId: string): MatchPlayer => {
       const player = byId.get(queuePlayerId);

@@ -3030,17 +3030,21 @@ function QueuedMatchEditDialog({
       .sort((a, b) => (a.teamSlot ?? 0) - (b.teamSlot ?? 0))
       .map((participant) => participant.queuePlayerId!),
   );
+  const manualQueued = match.status === "QUEUED" && match.source === "MANUAL";
   const eligible = players.filter(
     (player) =>
-      ["WAITING", "QUEUED", "PLAYING"].includes(player.status) ||
-      [...teamA, ...teamB].includes(player.id),
+      ["WAITING", "QUEUED", "PLAYING", ...(manualQueued ? ["RESTING"] : [])].includes(
+        player.status,
+      ) || [...teamA, ...teamB].includes(player.id),
   );
   const selected = new Set([...teamA, ...teamB]);
   const labelFor = (id: string) =>
     players.find((player) => player.id === id)?.displayName ?? "Select player";
   const replace = (team: "A" | "B", index: number, value: string) =>
     (team === "A" ? setTeamA : setTeamB)((current) =>
-      replaceLockedSelection(current, index, value, players),
+      manualQueued
+        ? current.map((id, slot) => (slot === index ? value : id))
+        : replaceLockedSelection(current, index, value, players),
     );
   const swapTeams = () => {
     setTeamA(teamB);
@@ -3050,7 +3054,7 @@ function QueuedMatchEditDialog({
     teamA.length === teamB.length &&
     [1, 2].includes(teamA.length) &&
     new Set([...teamA, ...teamB]).size === teamA.length + teamB.length &&
-    hasCompleteLockedSelection(teamA, teamB, players);
+    (manualQueued || hasCompleteLockedSelection(teamA, teamB, players));
   return (
     <div className="fixed inset-0 z-50 grid items-end bg-[#102a2d]/45 p-0 sm:items-center sm:p-5">
       <div
@@ -5266,14 +5270,12 @@ function ManualPlayerPicker({
   team,
   players,
   selectedIds,
-  teamSize,
   onSelect,
   onClose,
 }: {
   team: "A" | "B";
   players: SessionPlayer[];
   selectedIds: Set<string>;
-  teamSize: number;
   onSelect: (player: SessionPlayer) => void;
   onClose: () => void;
 }) {
@@ -5362,7 +5364,7 @@ function ManualPlayerPicker({
             <EmptyState
               icon={UsersRound}
               title="No eligible players"
-              body="Waiting, playing, and queued players can be added once per lineup."
+              body="Waiting, resting, playing, and queued players can be added once per lineup."
             />
           ) : (
             eligible.map((player) => {
@@ -5371,12 +5373,12 @@ function ManualPlayerPicker({
                   ? "Playing now · queue for later"
                   : player.status === "QUEUED"
                     ? "Already queued · can be added again"
-                    : `${waitMinutes(player)} waiting`;
-              const pairUnavailable = teamSize > 0 && Boolean(player.synergyTeamId);
+                    : player.status === "RESTING"
+                      ? "Resting · manual start allowed"
+                      : `${waitMinutes(player)} waiting`;
               return (
                 <button
                   type="button"
-                  disabled={pairUnavailable}
                   key={player.id}
                   className="focus-ring flex w-full items-center gap-3 rounded-2xl border border-[var(--line)] p-3 text-left hover:border-[var(--teal)]"
                   onClick={() => onSelect(player)}
@@ -5390,7 +5392,6 @@ function ManualPlayerPicker({
                       <span>
                         {player.gender === "MALE" ? "Male" : "Female"} · {pretty(player.skillLevel)}{" "}
                         · {player.matchesPlayed} games · {statusText}
-                        {pairUnavailable ? " · Needs two open slots" : ""}
                       </span>
                     </span>
                   </span>
@@ -6321,33 +6322,8 @@ function MatchmakerPanel({
   }, [createSuggested.error, createSuggested.isError, isAdjusted, serverConstraintError]);
   /* eslint-enable react-hooks/set-state-in-effect */
   const [manualPickerTeam, setManualPickerTeam] = useState<SuggestionTeam | null>(null);
-  const expandManualPair = (ids: string[]) => {
-    const result = [...new Set(ids)];
-    for (const queuePlayerId of result.slice()) {
-      const team = (queue.synergyTeams ?? []).find((candidate) =>
-        candidate.queuePlayerIds.includes(queuePlayerId),
-      );
-      const partner = team?.queuePlayerIds.find((id) => id !== queuePlayerId);
-      if (partner && !result.includes(partner)) result.push(partner);
-    }
-    // A locked pair consumes two slots. Keep the prior selection if adding a
-    // pair would overflow a two-player side instead of creating a split pair.
-    return result;
-  };
-  const setManualTeamA = (next: string[] | ((current: string[]) => string[])) =>
-    setManualTeamARaw((current) => {
-      const candidate = typeof next === "function" ? next(current) : next;
-      if (typeof next === "function" && current.length === 2 && candidate.length === 1) return [];
-      const expanded = expandManualPair(candidate);
-      return expanded.length <= 2 ? expanded : current;
-    });
-  const setManualTeamB = (next: string[] | ((current: string[]) => string[])) =>
-    setManualTeamBRaw((current) => {
-      const candidate = typeof next === "function" ? next(current) : next;
-      if (typeof next === "function" && current.length === 2 && candidate.length === 1) return [];
-      const expanded = expandManualPair(candidate);
-      return expanded.length <= 2 ? expanded : current;
-    });
+  const setManualTeamA = setManualTeamARaw;
+  const setManualTeamB = setManualTeamBRaw;
   const selectedManualIds = useMemo(
     () => new Set([...manualTeamA, ...manualTeamB]),
     [manualTeamA, manualTeamB],
@@ -6365,72 +6341,18 @@ function MatchmakerPanel({
     [...manualTeamA, ...manualTeamB].every((id) => {
       const player = manualById.get(id);
       return (
-        player?.status === "WAITING" &&
-        (!player.restEligibleAt || Date.parse(player.restEligibleAt) <= clock)
+        (player?.status === "WAITING" || player?.status === "RESTING") && !player.currentMatchId
       );
     });
-  const manualTeamAPlayers = manualTeamA
-    .map((id) => manualById.get(id))
-    .filter((player): player is SessionPlayer => Boolean(player));
-  const manualTeamBPlayers = manualTeamB
-    .map((id) => manualById.get(id))
-    .filter((player): player is SessionPlayer => Boolean(player));
-  const cleanManualPlayer = (player: SessionPlayer) => player;
-  const manualMatchupAdvisory = lowSkillLoneFemaleAdvisory(
-    manualTeamAPlayers.map(cleanManualPlayer),
-    manualTeamBPlayers.map(cleanManualPlayer),
-  );
-  const setCourtId = (next: string) => {
-    if (panelMode === "manual" && !manualCanStart) {
-      setCourtIdRaw("");
-      return;
-    }
-    setCourtIdRaw(next);
-  };
-  useEffect(() => {
-    if (panelMode !== "manual" || manualCanStart || !courtId) return;
-    const timer = window.setTimeout(() => setCourtIdRaw(""), 0);
-    return () => window.clearTimeout(timer);
-  }, [panelMode, manualCanStart, courtId]);
+  const setCourtId = (next: string) => setCourtIdRaw(next);
   const manualCreate = useMutation({
-    mutationFn: ({
-      startNow,
-      playerPreferenceConfirmed = false,
-    }: {
-      startNow: boolean;
-      playerPreferenceConfirmed?: boolean;
-    }) => {
+    mutationFn: ({ startNow }: { startNow: boolean }) => {
       if (!manualReady) throw new Error("Choose eligible players for a valid lineup.");
-      if (startNow && manualMatchupAdvisory && !playerPreferenceConfirmed) {
-        window.dispatchEvent(
-          new CustomEvent<ManualAdvisoryRequest>("queue-manual-advisory", {
-            detail: {
-              advisory: manualMatchupAdvisory,
-              teamA: manualTeamAPlayers
-                .map((player) => cleanManualPlayer(player).displayName)
-                .join(" & "),
-              teamB: manualTeamBPlayers
-                .map((player) => cleanManualPlayer(player).displayName)
-                .join(" & "),
-              confirm: () =>
-                manualCreate.mutate({ startNow: true, playerPreferenceConfirmed: true }),
-            },
-          }),
-        );
-        queueMicrotask(() => manualCreate.reset());
-        throw new Error("Player preference confirmation required.");
-      }
       if (startNow && !manualCanStart)
-        throw new Error("Playing or queued players must be queued before they can start.");
+        throw new Error("Players already playing or reserved for another matchup must wait.");
       if (startNow && !courtId) throw new Error("Select an available court first.");
       return startNow
-        ? api.startManualMatch(
-            sessionId,
-            manualTeamA,
-            manualTeamB,
-            courtId,
-            playerPreferenceConfirmed,
-          )
+        ? api.startManualMatch(sessionId, manualTeamA, manualTeamB, courtId)
         : api.queueManualMatch(sessionId, manualTeamA, manualTeamB);
     },
     onSuccess: (_match, variables) => {
@@ -6790,7 +6712,10 @@ function MatchmakerPanel({
         <button
           type="button"
           className={`focus-ring rounded-xl px-3 py-2 text-sm font-semibold ${panelMode === "manual" ? "bg-white text-[var(--teal-dark)] shadow-sm" : "text-[var(--muted)]"}`}
-          onClick={() => setPanelMode("manual")}
+          onClick={() => {
+            setPanelMode("manual");
+            if (availableCourts.length === 1) setCourtIdRaw(availableCourts[0]!.id);
+          }}
         >
           Manual
         </button>
@@ -7218,10 +7143,6 @@ function MatchmakerPanel({
                   >
                     <span className="flex min-w-0 flex-1 items-center gap-1">
                       <span className="min-w-0 truncate">{player.displayName}</span>
-                      {manualMatchupAdvisory &&
-                        manualMatchupAdvisory.queuePlayerId === player.id && (
-                          <LoneFemaleWarningIcon advisory={manualMatchupAdvisory} />
-                        )}
                     </span>
                     <button
                       type="button"
@@ -7261,10 +7182,6 @@ function MatchmakerPanel({
                   >
                     <span className="flex min-w-0 flex-1 items-center gap-1">
                       <span className="min-w-0 truncate">{player.displayName}</span>
-                      {manualMatchupAdvisory &&
-                        manualMatchupAdvisory.queuePlayerId === player.id && (
-                          <LoneFemaleWarningIcon advisory={manualMatchupAdvisory} />
-                        )}
                     </span>
                     <button
                       type="button"
@@ -7319,7 +7236,7 @@ function MatchmakerPanel({
           <div className="flex flex-col gap-2">
             <Button
               onClick={() => manualCreate.mutate({ startNow: true })}
-              disabled={!manualReady || !courtId || manualCreate.isPending}
+              disabled={!manualReady || !manualCanStart || !courtId || manualCreate.isPending}
             >
               {manualCreate.isPending ? "Starting…" : "Start match"}
             </Button>
@@ -7338,7 +7255,6 @@ function MatchmakerPanel({
           team={manualPickerTeam}
           players={manualPlayers}
           selectedIds={selectedManualIds}
-          teamSize={manualPickerTeam === "A" ? manualTeamA.length : manualTeamB.length}
           onSelect={(player) => {
             if (manualPickerTeam === "A") setManualTeamA((current) => [...current, player.id]);
             else setManualTeamB((current) => [...current, player.id]);
