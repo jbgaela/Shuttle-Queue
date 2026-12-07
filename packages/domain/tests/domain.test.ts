@@ -13,6 +13,7 @@ import {
   validateBalancedLineup,
   validateGuidedLineup,
   validateMixedDoublesLineup,
+  validateMatchmakingConstraints,
   validateScores,
   type CloudSnapshotV2,
   type MatchHistory,
@@ -1487,24 +1488,127 @@ test("bounds large queues deterministically with independent gender and skill po
     8001,
   );
 
-  const skillPools = [
-    ...Array.from({ length: 50 }, (_, index) =>
-      make(`beginner-${index}`, index % 2 ? "FEMALE" : "MALE", "BEGINNER", 2),
-    ),
-    ...Array.from({ length: 50 }, (_, index) =>
-      make(`intermediate-${index}`, index % 2 ? "FEMALE" : "MALE", "INTERMEDIATE", 4),
-    ),
+  const newbieBeginnerPlayers = [
+    make("newbie-1", "MALE", "NEWBIE", 1),
+    make("beginner-1", "MALE", "BEGINNER", 2),
+    make("newbie-2", "MALE", "NEWBIE", 1),
+    make("beginner-2", "MALE", "BEGINNER", 2),
   ];
+  const newbieBeginner = suggestMatch(newbieBeginnerPlayers, "SAME_SKILL", history);
+  assert.ok(newbieBeginner);
+  assert.equal(newbieBeginner.teamATotal, 3);
+  assert.equal(newbieBeginner.teamBTotal, 3);
+  assert.deepEqual(
+    newbieBeginner.teamA.map((player) => player.skillLevel).sort(),
+    newbieBeginner.teamB.map((player) => player.skillLevel).sort(),
+  );
+  assert.equal(
+    validateMatchmakingConstraints("SAME_SKILL", newbieBeginner.teamA, newbieBeginner.teamB).valid,
+    true,
+  );
+
+  const differentMixPlayers = [
+    make("different-beginner", "MALE", "BEGINNER", 2),
+    make("different-intermediate", "MALE", "INTERMEDIATE", 4),
+    make("different-upper-1", "MALE", "UPPER_BEGINNER", 3),
+    make("different-upper-2", "MALE", "UPPER_BEGINNER", 3),
+  ];
+  const differentMix = suggestMatch(differentMixPlayers, "SAME_SKILL", history);
+  assert.ok(differentMix);
+  assert.equal(differentMix.teamATotal, 6);
+  assert.equal(differentMix.teamBTotal, 6);
+  assert.equal(
+    validateMatchmakingConstraints(
+      "SAME_SKILL",
+      [differentMixPlayers[0]!, differentMixPlayers[1]!],
+      [differentMixPlayers[2]!, differentMixPlayers[3]!],
+    ).valid,
+    true,
+  );
+
+  const advancedMixPlayers = [
+    make("advanced-intermediate", "MALE", "INTERMEDIATE", 4),
+    make("advanced-player", "MALE", "ADVANCED", 6),
+    make("upper-intermediate-1", "MALE", "UPPER_INTERMEDIATE", 5),
+    make("upper-intermediate-2", "MALE", "UPPER_INTERMEDIATE", 5),
+  ];
+  const advancedMix = suggestMatch(advancedMixPlayers, "SAME_SKILL", history);
+  assert.ok(advancedMix);
+  assert.equal(advancedMix.teamATotal, 10);
+  assert.equal(advancedMix.teamBTotal, 10);
+  const advancedProfiles = [
+    advancedMix.teamA
+      .map((player) => player.skillWeight)
+      .sort((a, b) => a - b)
+      .join("+"),
+    advancedMix.teamB
+      .map((player) => player.skillWeight)
+      .sort((a, b) => a - b)
+      .join("+"),
+  ].sort();
+  assert.deepEqual(advancedProfiles, ["4+6", "5+5"]);
+  assert.equal(
+    validateMatchmakingConstraints("SAME_SKILL", advancedMix.teamA, advancedMix.teamB).valid,
+    true,
+  );
+
+  const extendedMixPlayers = [
+    make("extended-beginner", "MALE", "BEGINNER", 2),
+    make("extended-advanced", "MALE", "ADVANCED", 6),
+    make("extended-upper-beginner", "MALE", "UPPER_BEGINNER", 3),
+    make("extended-upper-intermediate", "MALE", "UPPER_INTERMEDIATE", 5),
+  ];
+  const extendedMix = suggestMatch(extendedMixPlayers, "SAME_SKILL", history);
+  assert.ok(extendedMix);
+  assert.equal(extendedMix.teamATotal, 8);
+  assert.equal(extendedMix.teamBTotal, 8);
+
+  const unequalMixPlayers = [
+    make("unequal-1", "MALE", "BEGINNER", 2),
+    make("unequal-2", "MALE", "BEGINNER", 2),
+    make("unequal-3", "MALE", "BEGINNER", 2),
+    make("unequal-4", "MALE", "UPPER_BEGINNER", 3),
+  ];
+  assert.equal(suggestMatch(unequalMixPlayers, "SAME_SKILL", history), null);
+  assert.equal(
+    validateMatchmakingConstraints(
+      "SAME_SKILL",
+      [unequalMixPlayers[0]!, unequalMixPlayers[1]!],
+      [unequalMixPlayers[2]!, unequalMixPlayers[3]!],
+    ).valid,
+    false,
+  );
+
+  const lowerSkillLevels: Array<[MatchPlayer["skillLevel"], number]> = [
+    ["NEWBIE", 1],
+    ["BEGINNER", 2],
+    ["UPPER_BEGINNER", 3],
+    ["INTERMEDIATE", 4],
+  ];
+  const lowerSkillPools = lowerSkillLevels.flatMap(([skillLevel, weight]) =>
+    Array.from({ length: 24 }, (_, index) => ({
+      ...make("lower-" + skillLevel + "-" + index, "MALE", skillLevel, weight),
+      gamesPlayed: 10,
+    })),
+  );
+  const upperSkillPools = [
+    make("upper-intermediate-0", "MALE", "UPPER_INTERMEDIATE", 5),
+    make("upper-intermediate-1", "MALE", "UPPER_INTERMEDIATE", 5),
+    make("advanced-0", "MALE", "ADVANCED", 6),
+    make("advanced-1", "MALE", "ADVANCED", 6),
+  ];
+  const skillPools = [...lowerSkillPools, ...upperSkillPools];
   const sameSkill = suggestMatch(skillPools, "SAME_SKILL", history);
   assert.ok(sameSkill);
-  assert.equal(
-    new Set([...sameSkill.teamA, ...sameSkill.teamB].map((player) => player.skillLevel)).size,
-    1,
+  assert.equal(sameSkill.teamATotal, 11);
+  assert.equal(sameSkill.teamBTotal, 11);
+  assert.deepEqual(
+    [
+      ...new Set([...sameSkill.teamA, ...sameSkill.teamB].map((player) => player.skillLevel)),
+    ].sort(),
+    ["ADVANCED", "UPPER_INTERMEDIATE"],
   );
-  assert.equal(
-    (sameSkill.explanation.searchStats as { evaluatedCount: number }).evaluatedCount,
-    16000,
-  );
+  assert.equal((sameSkill.explanation.searchStats as { bounded: boolean }).bounded, true);
 });
 
 test("Guided hard constraints cover roles, skills, duplicate IDs, locked pairs, and gender alternatives", () => {

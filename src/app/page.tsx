@@ -6888,7 +6888,13 @@ function MatchmakerPanel({
             Match mode
             <Select
               id="matchmaking-mode"
-              aria-describedby={mode === "GUIDED" ? "guided-mode-help" : undefined}
+              aria-describedby={
+                mode === "GUIDED"
+                  ? "guided-mode-help"
+                  : mode === "SAME_SKILL"
+                    ? "same-skill-mode-help"
+                    : undefined
+              }
               value={mode}
               onChange={(event) => changeMode(event.target.value)}
             >
@@ -6899,6 +6905,11 @@ function MatchmakerPanel({
               ))}
             </Select>
           </label>
+          {mode === "SAME_SKILL" && (
+            <p id="same-skill-mode-help" className="mt-2 text-xs text-[var(--muted)]">
+              Both teams must have equal total strength. Skill levels can differ.
+            </p>
+          )}
           {mode === "MIXED_DOUBLES" && (
             <div className="mt-2 rounded-2xl border border-[#b8ded1] bg-[#edf8f4] px-3 py-2 text-xs text-[var(--teal-dark)]">
               <p className="font-semibold">

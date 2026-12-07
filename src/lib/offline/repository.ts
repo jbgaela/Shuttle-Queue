@@ -1372,7 +1372,9 @@ async function makeSuggestionGeneric(accountId: string, body: Record<string, unk
             ? `No exact Handicap +${strengthGap} strength lineup is available. Choose a tighter mode and generate again.`
             : strategy === "AUTO_CREATE"
               ? "No fair Auto Create lineup is available. Check player rest, Synergy Team locks, and Newbie partner rules."
-              : "No eligible group satisfies this mode.";
+              : mode === "SAME_SKILL"
+                ? "No equal-strength lineup is available with the ready players. Wait for resting players or add more players."
+                : "No eligible group satisfies this mode.";
     return {
       suggestion: null,
       matchupAdvisory: null,
