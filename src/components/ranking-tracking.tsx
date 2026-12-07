@@ -107,8 +107,10 @@ function TrackingPagination({
 
 export function RankingTrackingBoundary({
   children,
+  onAuthInvalidated,
 }: {
   children: (user: { id: string; role: string }) => ReactNode;
+  onAuthInvalidated?: () => void;
 }) {
   const queryClient = useQueryClient();
   const [blocked, setBlocked] = useState(false);
@@ -133,6 +135,7 @@ export function RankingTrackingBoundary({
     const unsubscribe = onAuthRequired(() => {
       setBlocked(true);
       clear();
+      onAuthInvalidated?.();
     });
     const channel =
       typeof BroadcastChannel !== "undefined"
@@ -148,7 +151,7 @@ export function RankingTrackingBoundary({
       window.removeEventListener("offline", refresh);
       clear();
     };
-  }, [queryClient]);
+  }, [onAuthInvalidated, queryClient]);
   if (auth.isFetching) return <LoadingState variant="fullPage" label="Checking tracking access" />;
   if (blocked || auth.isError || !auth.data || auth.fetchStatus === "paused")
     return (
@@ -247,9 +250,18 @@ export function RankingTrackingLinks({
   );
 }
 
-export function RankingTrackingTable({ linkId, ownerKey }: { linkId: string; ownerKey: string }) {
+export function RankingTrackingTable({
+  linkId,
+  ownerKey,
+  status,
+  onStatusChange,
+}: {
+  linkId: string;
+  ownerKey: string;
+  status: RankingLocationStatus | "";
+  onStatusChange: (status: RankingLocationStatus | "") => void;
+}) {
   const [cursors, setCursors] = useState<string[]>([]);
-  const [status, setStatus] = useState<RankingLocationStatus | "">("");
   const query = useQuery({
     queryKey: ["rankingTracking", ownerKey, linkId, status, cursors.at(-1)],
     queryFn: () => api.rankingTrackingVisits(linkId, cursors.at(-1), status || undefined),
@@ -285,7 +297,7 @@ export function RankingTrackingTable({ linkId, ownerKey }: { linkId: string; own
             className="mt-2"
             value={status}
             onChange={(event) => {
-              setStatus(event.target.value as RankingLocationStatus | "");
+              onStatusChange(event.target.value as RankingLocationStatus | "");
               setCursors([]);
             }}
           >
