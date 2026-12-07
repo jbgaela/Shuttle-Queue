@@ -187,7 +187,8 @@ export function RankingTrackingBoundary({
       clear();
     };
   }, [onAuthInvalidated, queryClient]);
-  if (auth.isFetching) return <LoadingState variant="fullPage" label="Checking tracking access" />;
+  if (!auth.data && auth.isFetching)
+    return <LoadingState variant="fullPage" label="Checking tracking access" />;
   if (blocked || auth.isError || !auth.data || auth.fetchStatus === "paused")
     return (
       <main className="mx-auto max-w-xl p-6">
