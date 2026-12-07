@@ -582,6 +582,9 @@ test("tracking shows Manila time, filters and paginates with accessible mobile l
   page,
 }) => {
   const requests: URL[] = [];
+  await page.context().route("https://www.google.com/maps/**", async (route) => {
+    await route.fulfill({ status: 200, contentType: "text/html", body: "Google Maps test page" });
+  });
   await routeApi(page, "**/api/v2/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith("/auth/me")) {
@@ -603,6 +606,8 @@ test("tracking shows Manila time, filters and paginates with accessible mobile l
             {
               id: "visit",
               openedAt: published,
+              locationReceivedAt: null,
+              accessExpiresAt: null,
               ipAddress: "2001:db8::1",
               device: "mobile",
               browser: "Safari 17",
@@ -615,6 +620,40 @@ test("tracking shows Manila time, filters and paginates with accessible mobile l
               accuracy: 12,
               locationStatus: "GRANTED",
             },
+            {
+              id: "visit-zero-negative",
+              openedAt: published,
+              locationReceivedAt: null,
+              accessExpiresAt: null,
+              ipAddress: "192.0.2.2",
+              device: "mobile",
+              browser: "Safari 17",
+              operatingSystem: "iOS 17",
+              city: null,
+              region: null,
+              country: null,
+              latitude: -33.868812345,
+              longitude: 0,
+              accuracy: 8,
+              locationStatus: "GRANTED",
+            },
+            {
+              id: "visit-missing-latitude",
+              openedAt: published,
+              locationReceivedAt: null,
+              accessExpiresAt: null,
+              ipAddress: "192.0.2.3",
+              device: "mobile",
+              browser: "Safari 17",
+              operatingSystem: "iOS 17",
+              city: null,
+              region: null,
+              country: null,
+              latitude: null,
+              longitude: 121,
+              accuracy: null,
+              locationStatus: "GRANTED",
+            },
           ],
           nextCursor: url.searchParams.has("cursor") ? null : "next-page",
         },
@@ -623,9 +662,27 @@ test("tracking shows Manila time, filters and paginates with accessible mobile l
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/rankings/tracking/${linkId}`);
-  await expect(page.getByRole("cell", { name: "09/22/2026", exact: true })).toBeVisible();
-  await expect(page.getByRole("cell", { name: "03:42:18 PM", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "09/22/2026", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("cell", { name: "03:42:18 PM", exact: true }).first()).toBeVisible();
   await expect(page.getByRole("cell", { name: "2001:db8::1", exact: true })).toBeAttached();
+  const coordinateLink = page.getByRole("link", {
+    name: "Open 14.600000, 121.000000 in Google Maps (opens in new tab)",
+  });
+  await expect(coordinateLink).toHaveAttribute(
+    "href",
+    "https://www.google.com/maps/search/?api=1&query=14.6%2C121",
+  );
+  await expect(coordinateLink).toHaveAttribute("target", "_blank");
+  await expect(coordinateLink).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(page.getByText("Reported accuracy: 12 m", { exact: true })).toBeVisible();
+  const negativeZeroLink = page.getByRole("link", {
+    name: "Open -33.868812, 0.000000 in Google Maps (opens in new tab)",
+  });
+  await expect(negativeZeroLink).toHaveAttribute(
+    "href",
+    "https://www.google.com/maps/search/?api=1&query=-33.868812345%2C0",
+  );
+  await expect(page.getByRole("cell", { name: "Not provided", exact: true })).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
@@ -636,11 +693,87 @@ test("tracking shows Manila time, filters and paginates with accessible mobile l
   await expect(page.getByText("Page 1", { exact: true })).toBeVisible();
   await expect.poll(() => requests.at(-1)?.searchParams.get("status")).toBe("DENIED");
   expect(requests.at(-1)?.searchParams.get("cursor")).toBe(null);
+  const clickPopupPromise = page.waitForEvent("popup");
+  await coordinateLink.click();
+  const clickPopup = await clickPopupPromise;
+  await expect(clickPopup).toHaveURL("https://www.google.com/maps/search/?api=1&query=14.6%2C121");
+  await expect(page).toHaveURL(new RegExp(`/rankings/tracking/${linkId}$`));
+  await expect(page.getByRole("combobox", { name: "Location status" })).toHaveValue("DENIED");
+  await expect(page.getByText("Page 1", { exact: true })).toBeVisible();
+  await clickPopup.close();
+  const keyboardPopupPromise = page.waitForEvent("popup");
+  await coordinateLink.focus();
+  await page.keyboard.press("Enter");
+  const keyboardPopup = await keyboardPopupPromise;
+  await expect(keyboardPopup).toHaveURL(
+    "https://www.google.com/maps/search/?api=1&query=14.6%2C121",
+  );
+  await keyboardPopup.close();
   const accessibility = await new AxeBuilder({ page }).analyze();
   expect(accessibility.violations).toEqual([]);
   await page.screenshot({
     path: `${process.env.TEMP ?? "."}/ranking-tracking-mobile.png`,
     fullPage: true,
+  });
+});
+
+test.describe("touch input", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("tracking coordinates open Google Maps from a touch input", async ({ page }) => {
+    await page.context().route("https://www.google.com/maps/**", async (route) => {
+      await route.fulfill({ status: 200, contentType: "text/html", body: "Google Maps test page" });
+    });
+    await routeApi(page, "**/api/v2/**", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/auth/me")) {
+        await route.fulfill({
+          json: {
+            data: { user: { id: "owner", username: "Owner", role: "QUEUE_MASTER" } },
+          },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          data: {
+            link,
+            items: [
+              {
+                id: "touch-visit",
+                openedAt: published,
+                locationReceivedAt: null,
+                accessExpiresAt: null,
+                ipAddress: "192.0.2.5",
+                device: "mobile",
+                browser: "Safari 17",
+                operatingSystem: "iOS 17",
+                city: null,
+                region: null,
+                country: null,
+                latitude: -33.868812345,
+                longitude: 0,
+                accuracy: 8,
+                locationStatus: "GRANTED",
+              },
+            ],
+            nextCursor: null,
+          },
+        },
+      });
+    });
+    await page.goto(`/rankings/tracking/${linkId}`);
+    const touchPopupPromise = page.waitForEvent("popup");
+    await page
+      .getByRole("link", {
+        name: "Open -33.868812, 0.000000 in Google Maps (opens in new tab)",
+      })
+      .tap();
+    const touchPopup = await touchPopupPromise;
+    await expect(touchPopup).toHaveURL(
+      "https://www.google.com/maps/search/?api=1&query=-33.868812345%2C0",
+    );
+    await touchPopup.close();
   });
 });
 

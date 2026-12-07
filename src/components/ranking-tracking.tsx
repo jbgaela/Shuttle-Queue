@@ -386,50 +386,74 @@ export function RankingTrackingTable({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--line)]">
-                  {query.data.items.map((visit) => (
-                    <tr key={visit.id}>
-                      <td className="whitespace-nowrap px-4 py-4">
-                        {trackingDate(visit.openedAt)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-4">
-                        {trackingTime(visit.openedAt)}
-                      </td>
-                      <td className="px-4 py-4">
-                        <span className="capitalize">{visit.device || "Unknown"}</span>
-                        <span className="mt-1 block text-xs text-[var(--muted)]">
-                          {visit.browser || "Unknown"}
-                          <br />
-                          {visit.operatingSystem || "Unknown"}
-                        </span>
-                      </td>
-                      <td className="max-w-48 break-all px-4 py-4 font-mono text-xs">
-                        {visit.ipAddress || "Unknown"}
-                      </td>
-                      <td className="px-4 py-4">
-                        {[visit.city, visit.region, visit.country].filter(Boolean).join(", ") ||
-                          "Unknown"}
-                        <span className="mt-1 block text-xs text-[var(--muted)]">
-                          IP-based estimate
-                        </span>
-                      </td>
-                      <td className="px-4 py-4">
-                        {typeof visit.latitude === "number" &&
-                        typeof visit.longitude === "number" ? (
-                          <>
-                            {visit.latitude.toFixed(6)}, {visit.longitude.toFixed(6)}
-                            <span className="mt-1 block text-xs text-[var(--muted)]">
-                              Reported accuracy: {visit.accuracy ?? "Unknown"} m
-                            </span>
-                          </>
-                        ) : (
-                          "Not provided"
-                        )}
-                      </td>
-                      <td className="px-4 py-4">
-                        {rankingLocationLabels[visit.locationStatus] ?? "Unknown"}
-                      </td>
-                    </tr>
-                  ))}
+                  {query.data.items.map((visit) => {
+                    const latitude = visit.latitude;
+                    const longitude = visit.longitude;
+                    const hasValidCoordinates =
+                      typeof latitude === "number" &&
+                      Number.isFinite(latitude) &&
+                      latitude >= -90 &&
+                      latitude <= 90 &&
+                      typeof longitude === "number" &&
+                      Number.isFinite(longitude) &&
+                      longitude >= -180 &&
+                      longitude <= 180;
+                    const coordinateLabel = hasValidCoordinates
+                      ? `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`
+                      : null;
+
+                    return (
+                      <tr key={visit.id}>
+                        <td className="whitespace-nowrap px-4 py-4">
+                          {trackingDate(visit.openedAt)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-4">
+                          {trackingTime(visit.openedAt)}
+                        </td>
+                        <td className="px-4 py-4">
+                          <span className="capitalize">{visit.device || "Unknown"}</span>
+                          <span className="mt-1 block text-xs text-[var(--muted)]">
+                            {visit.browser || "Unknown"}
+                            <br />
+                            {visit.operatingSystem || "Unknown"}
+                          </span>
+                        </td>
+                        <td className="max-w-48 break-all px-4 py-4 font-mono text-xs">
+                          {visit.ipAddress || "Unknown"}
+                        </td>
+                        <td className="px-4 py-4">
+                          {[visit.city, visit.region, visit.country].filter(Boolean).join(", ") ||
+                            "Unknown"}
+                          <span className="mt-1 block text-xs text-[var(--muted)]">
+                            IP-based estimate
+                          </span>
+                        </td>
+                        <td className="px-4 py-4">
+                          {hasValidCoordinates ? (
+                            <>
+                              <a
+                                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${latitude},${longitude}`)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Open ${coordinateLabel} in Google Maps (opens in new tab)`}
+                                className="focus-ring underline underline-offset-2"
+                              >
+                                {coordinateLabel}
+                              </a>
+                              <span className="mt-1 block text-xs text-[var(--muted)]">
+                                Reported accuracy: {visit.accuracy ?? "Unknown"} m
+                              </span>
+                            </>
+                          ) : (
+                            "Not provided"
+                          )}
+                        </td>
+                        <td className="px-4 py-4">
+                          {rankingLocationLabels[visit.locationStatus] ?? "Unknown"}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
